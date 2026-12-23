@@ -1,9 +1,9 @@
 # Fontivo Adobe Creative Cloud Integration Guide
 
 > **Real-Time Typographic Synchronization for Adobe Photoshop, Illustrator, and InDesign** 
-> **Listening Port**: `127.0.0.1:27715` (TCP Raw Socket) 
-> **Activation Latency**: < 10 milliseconds 
-> **Supported Applications**: Photoshop CC, Illustrator CC, InDesign CC, After Effects CC (2019 – 2026+)
+> **Listening Port**: `127.0.0.1:27715` (HTTP & JSON-RPC 2.0 over loopback)
+> **Activation Latency**: < 10 milliseconds
+> **Supported Applications**: Photoshop CC, Illustrator CC, InDesign CC (window title monitor + manual inspector)
 
 ---
 
@@ -17,28 +17,12 @@ Graphic designers frequently waste hours manually locating, downloading, and ins
 
 ## 2. How the Real-Time Bridge Works
 
-Fontivo operates an asynchronous TCP socket listener on loopback port `27715`. When an Adobe application opens a project, the Fontivo bridge communicates directly with Adobe's Common Extensibility Platform (CEP) and ExtendScript engine:
+Fontivo runs an embedded HTTP / JSON-RPC 2.0 listener (`tiny_http`) on `127.0.0.1:27715` alongside a background Windows active-document monitor:
 
-```mermaid
-sequenceDiagram
- autonumber
- actor Designer as Graphic Designer
- participant Adobe as Adobe Photoshop / Illustrator
- participant CEP as Adobe CEP Extension / Script
- participant Fontivo as Fontivo Core (Port 27715)
- participant Windows as Win32 GDI & DirectWrite
-
- Designer->>Adobe: Opens client-project.psd
- Adobe->>Adobe: Detects missing text layer fonts
- Adobe->>CEP: Query document text layers
- CEP->>Fontivo: TCP JSON: {"action":"query_and_activate","fonts":["DINNextLTArabic-Bold","Inter-SemiBold"]}
- Fontivo->>Fontivo: Match PostScript names against 11,207 font index (<3ms)
- Fontivo->>Windows: AddFontResourceExW(paths, FR_PRIVATE)
- Windows-->>Adobe: Broadcast WM_FONTCHANGE
- Fontivo-->>CEP: TCP JSON: {"status":"success","activated":["DINNextLTArabic-Bold","Inter-SemiBold"]}
- CEP-->>Adobe: Invalidate font cache & update canvas
- Adobe-->>Designer: Document renders with 100% font fidelity (0 missing alerts)
-```
+- **No CEP/UXP plugin is currently bundled** with the installer; instead, Fontivo polls open Photoshop, Illustrator, and InDesign window titles every 4 seconds (`EnumWindows` / `EnumChildWindows`).
+- When a document filename is detected, Fontivo resolves its full path from standard user directories (`Fontivo\Downloads`, `Downloads`, `Desktop`, `Documents`, `Pictures`, `OneDrive`), Windows Recent shortcuts (`%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk` — catching files on secondary drives and custom work folders), and a bounded subdirectory walk.
+- Unresolved misses are cooled down for 15 seconds to avoid continuously re-scanning directories.
+- Custom scripts or CEP panels can also query `http://127.0.0.1:27715` directly using HTTP REST or JSON-RPC 2.0.
 
 ---
 
@@ -79,69 +63,65 @@ Fontivo automatically tracks all open design documents:
 
 ## 5. Automation Protocol Specification (Port 27715)
 
-External scripts, CI tools, or custom Adobe CEP panels can communicate directly with Fontivo over raw TCP:
+External scripts or custom Adobe CEP panels communicate with Fontivo over **HTTP/1.1** (not raw newline-delimited TCP JSON — raw non-HTTP payloads return `HTTP/1.1 400 Bad Request`).
 
-### Request Format (JSON over TCP)
+### HTTP Endpoints
 
-```json
-{
- "action": "activate_fonts",
- "fonts": [
- "DINNextLTArabic-Bold",
- "Tajawal-Black",
- "HelveticaNeue-CondensedBold"
- ]
-}
-```
+- `GET /` — Health & FontBase-compatibility handshake (`{"status":"ok","app":"Fontivo",...,"fontBaseCompatible":true}`)
+- `GET /status` — Returns `{"running":true,"activeFonts":N}`
+- `POST /activate` — Activates a single font by `{"postscriptName":"...","family":"..."}`
+- `POST /deactivate` — Deactivates a single font by `{"postscriptName":"...","family":"..."}`
 
-### Success Response
+### JSON-RPC 2.0 Batch Request (`POST /rpc` or `POST /jsonrpc`)
 
 ```json
 {
- "status": "success",
- "activated_count": 2,
- "activated_fonts": [
- {
- "postscript_name": "DINNextLTArabic-Bold",
- "family": "DIN Next LT Arabic",
- "style": "Bold",
- "path": "C:\\Users\\User\\AppData\\Roaming\\Fontivo\\Fonts\\DINNextLTArabic-Bold.ttf"
- },
- {
- "postscript_name": "Tajawal-Black",
- "family": "Tajawal",
- "style": "Black",
- "path": "C:\\Users\\User\\AppData\\Roaming\\Fontivo\\Fonts\\Tajawal-Black.ttf"
- }
- ],
- "missing_fonts": [
- "HelveticaNeue-CondensedBold"
- ],
- "time_ms": 4.2
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "queryMissingFonts",
+  "params": {
+    "fonts": [
+      "DINNextLTArabic-Bold",
+      "Tajawal-Black",
+      "HelveticaNeue-CondensedBold"
+    ]
+  }
 }
 ```
+
+Supported JSON-RPC methods: `queryMissingFonts`, `activate` / `activateFont`, `deactivate` / `deactivateFont`, `status` / `ping`.
 
 ---
 
 ## 6. Adobe CEP Integration Script Example
 
-To query Fontivo from an Adobe Photoshop or Illustrator ExtendScript / CEP panel:
+To query Fontivo over HTTP/1.1 from an Adobe Photoshop or Illustrator ExtendScript / CEP panel:
 
 ```javascript
-// ExtendScript snippet for querying Fontivo bridge
+// ExtendScript snippet for querying Fontivo HTTP/JSON-RPC bridge
 function requestFontivoActivation(fontPostScriptNames) {
- var socket = new Socket();
- var payload = JSON.stringify({
- action: "activate_fonts",
- fonts: fontPostScriptNames
- });
+  var payload = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "queryMissingFonts",
+    params: { fonts: fontPostScriptNames }
+  });
 
- if (socket.open("127.0.0.1:27715")) {
- socket.write(payload + "\n");
- var response = socket.read();
- socket.close();
- return JSON.parse(response);
- }
- return null;
+  var socket = new Socket();
+  if (socket.open("127.0.0.1:27715")) {
+    var req =
+      "POST /rpc HTTP/1.1\r\n" +
+      "Host: 127.0.0.1:27715\r\n" +
+      "Content-Type: application/json\r\n" +
+      "Content-Length: " + payload.length + "\r\n" +
+      "Connection: close\r\n\r\n" +
+      payload;
+    socket.write(req);
+    var response = socket.read(65536);
+    socket.close();
+    var parts = response.split("\r\n\r\n");
+    return parts.length > 1 ? JSON.parse(parts[1]) : null;
+  }
+  return null;
 }
 ```
