@@ -16,6 +16,7 @@ import {
   Clock,
   ShieldCheck,
   Layers,
+  Zap,
 } from "lucide-react";
 import { safeFetchJson } from "../../utils/safeFetch";
 import {
@@ -127,6 +128,7 @@ function getPackIndexLabel(pack: CloudPackage, fallbackIndex: number): string {
 
 export default function CloudPacksView({
   onRefreshLibrary,
+  onRefreshStats,
   isRtl = false,
 }: CloudPacksViewProps) {
   const [packages, setPackages] = useState<CloudPackage[]>(
@@ -153,6 +155,7 @@ export default function CloudPacksView({
     Record<string, PackDownloadState>
   >({});
   const [isDownloadingAll, setIsDownloadingAll] = useState<boolean>(false);
+  const [isActivatingAll, setIsActivatingAll] = useState<boolean>(false);
   const [checkingUpdates, setCheckingUpdates] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<{
     type: "success" | "error" | "info";
@@ -597,6 +600,57 @@ export default function CloudPacksView({
     }
   };
 
+  const handleActivateAllPacks = async () => {
+    if (isActivatingAll) return;
+    setIsActivatingAll(true);
+    setBannerMsg(null);
+    try {
+      const res = await safeFetchJson<any>("/api/catalog/activate-all", {
+        method: "POST",
+        timeoutMs: 30000,
+      });
+      if (res && res.success) {
+        const activated = Number(res.activatedCount ?? 0);
+        const total = Number(res.totalPackFonts ?? 0);
+        if (total === 0) {
+          setBannerMsg({
+            type: "info",
+            text: isRtl
+              ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم فعّلها بضغطة واحدة."
+              : "No downloaded pack fonts found yet. Download packs first, then activate them in 1 click.",
+          });
+        } else {
+          setBannerMsg({
+            type: "success",
+            text: isRtl
+              ? `تم تفعيل ${activated.toLocaleString()} خطاً جديداً بالرام (إجمالي خطوط الحزم النشطة: ${total.toLocaleString()} خط).`
+              : `Activated ${activated.toLocaleString()} new fonts in RAM (${total.toLocaleString()} total pack fonts active).`,
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        }
+      } else {
+        setBannerMsg({
+          type: "error",
+          text: isRtl
+            ? "تعذر تفعيل حزم الخطوط بالرام."
+            : "Failed to activate cloud pack fonts in RAM.",
+        });
+      }
+    } catch (e: any) {
+      setBannerMsg({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "تعذر تفعيل حزم الخطوط بالرام."
+            : "Failed to activate cloud pack fonts in RAM."),
+      });
+    } finally {
+      setIsActivatingAll(false);
+    }
+  };
+
   const categories = useMemo(() => {
     const seen = new Map<string, { en: string; ar: string }>();
     packages.forEach((p) => {
@@ -773,6 +827,34 @@ export default function CloudPacksView({
                 className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin text-[var(--color-action)]" : ""}`}
               />
               <span>{isRtl ? "التحقق من التحديثات" : "Check Updates"}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="cloud-activate-all-btn"
+              onClick={handleActivateAllPacks}
+              disabled={isActivatingAll}
+              className="h-9 px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              title={
+                isRtl
+                  ? "تفعيل جميع خطوط الحزم المنزلة بالرام فوراً"
+                  : "Activate all downloaded Cloud Pack fonts in RAM"
+              }
+            >
+              {isActivatingAll ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Zap className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isActivatingAll
+                  ? isRtl
+                    ? "جاري التفعيل..."
+                    : "Activating..."
+                  : isRtl
+                    ? "تفعيل جميع الحزم بالرام"
+                    : "Activate All in RAM"}
+              </span>
             </button>
 
             <button

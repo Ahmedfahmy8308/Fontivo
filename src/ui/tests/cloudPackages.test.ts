@@ -225,5 +225,7 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
     expect(html).toContain("fontivo-essential-001.zip");
     expect(html).toContain('dir="ltr"');
     expect(html).toContain("الحزمة الأساسية 001 — الخطوط العربية");
+    expect(html).toContain('data-testid="cloud-activate-all-btn"');
+    expect(html).toContain("تفعيل جميع الحزم بالرام");
   });
 });

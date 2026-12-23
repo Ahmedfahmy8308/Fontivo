@@ -158,11 +158,8 @@ impl ApiServer {
                             let font_id: usize = id_str.parse().unwrap_or(0);
                             routes::fonts::handle_font_file(req, &state, font_id, cors_origin);
                         }
-                        ("GET", p)
-                            if p.starts_with("/api/fonts/") && p.ends_with("/file") =>
-                        {
-                            let id_str =
-                                &p["/api/fonts/".len()..p.len() - "/file".len()];
+                        ("GET", p) if p.starts_with("/api/fonts/") && p.ends_with("/file") => {
+                            let id_str = &p["/api/fonts/".len()..p.len() - "/file".len()];
                             let font_id: usize = id_str.parse().unwrap_or(0);
                             routes::fonts::handle_font_file(req, &state, font_id, cors_origin);
                         }
@@ -280,6 +277,14 @@ impl ApiServer {
                         }
                         ("POST", "/api/catalog/download-all") => {
                             routes::fonts::handle_catalog_download_all(
+                                req,
+                                &state,
+                                cors_origin,
+                                json_header,
+                            )
+                        }
+                        ("POST", "/api/catalog/activate-all") => {
+                            routes::fonts::handle_catalog_activate_all(
                                 req,
                                 &state,
                                 cors_origin,
@@ -685,8 +690,7 @@ impl ApiServer {
                             );
                         }
                         ("DELETE", p)
-                            if p.starts_with("/api/workspaces/")
-                                && p.ends_with("/design-file") =>
+                            if p.starts_with("/api/workspaces/") && p.ends_with("/design-file") =>
                         {
                             let id = &p["/api/workspaces/".len()..p.len() - "/design-file".len()];
                             routes::workspaces::delete_workspace_design_file(
@@ -851,14 +855,12 @@ impl ApiServer {
                             routes::system::handle_system_info(req, cors_origin, json_header)
                         }
                         ("GET", "/api/system/storage-breakdown")
-                        | ("GET", "/api/system/storage") => {
-                            routes::system::handle_system_storage(
-                                req,
-                                &state,
-                                cors_origin,
-                                json_header,
-                            )
-                        }
+                        | ("GET", "/api/system/storage") => routes::system::handle_system_storage(
+                            req,
+                            &state,
+                            cors_origin,
+                            json_header,
+                        ),
                         ("POST", "/api/system/cleanup-cache")
                         | ("POST", "/api/system/storage/cleanup") => {
                             routes::system::handle_system_storage_cleanup(

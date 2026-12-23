@@ -175,10 +175,71 @@ pub fn normalize_family_key(raw: &str) -> String {
     key
 }
 
+/// Splits a font name/style string into lowercase alphanumeric tokens across separators
+/// (`-`, `_`, whitespace) and camelCase boundaries (e.g. `CondensedBold` -> `["condensed", "bold"]`).
+fn split_font_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = raw.trim().chars().collect();
+
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if !current.is_empty() && ch.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_is_lower = chars
+                .get(i + 1)
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false);
+            if prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_is_lower) {
+                tokens.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(ch.to_ascii_lowercase());
+    }
+
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Detects the font width class on token boundaries so `MyriadPro-Regular` (`0`)
+/// never falsely matches `Myriad Pro-Condensed` / `MyriadPro-Cond` (`-1`).
+/// Returns `-2` (compressed/extra-condensed), `-1` (condensed/narrow), `0` (normal), or `1` (expanded/extended/wide).
+pub fn parse_width_class(raw: &str) -> i8 {
+    let tokens = split_font_tokens(raw);
+    for (idx, tok) in tokens.iter().enumerate() {
+        let next = tokens.get(idx + 1).map(String::as_str).unwrap_or("");
+        match tok.as_str() {
+            "compressed" | "extracondensed" | "ultracondensed" | "xcond" | "xcondensed" => {
+                return -2;
+            }
+            "extra" | "ultra" if matches!(next, "condensed" | "cond") => return -2,
+            "extra" | "ultra" if matches!(next, "expanded" | "extended" | "exp" | "extd") => {
+                return 1;
+            }
+            "condensed" | "cond" | "semicondensed" | "semicond" | "narrow" => return -1,
+            "semi" if matches!(next, "condensed" | "cond") => return -1,
+            "expanded" | "extended" | "semiexpanded" | "extraexpanded" | "ultraexpanded"
+            | "wide" | "exp" | "extd" => return 1,
+            "semi" if matches!(next, "expanded" | "extended" | "exp" | "extd") => return 1,
+            _ => {}
+        }
+    }
+    0
+}
+
 /// Evaluates whether a font record satisfies an extracted Adobe document font request.
-/// Checks exact PostScript name, exact display name, or exact family + weight + italic.
-/// Strictly enforces weight and italic parity so a `Raleway-Thin` or `Poppins-Regular`
-/// can NEVER falsely satisfy a `Raleway-ExtraBold` or `Poppins-BlackItalic` request.
+/// Checks exact PostScript name, exact display name, or exact family + weight + italic + width.
+/// Strictly enforces weight, italic, and width parity so a `Raleway-Thin`, `Poppins-Regular`,
+/// or `MyriadPro-Cond` can NEVER falsely satisfy a `Raleway-ExtraBold`, `Poppins-BlackItalic`,
+/// or `MyriadPro-Regular` request.
 pub fn matches_design_font(raw_name: &str, f: &crate::server::state::FontRecord) -> bool {
     let exact_key = normalize_font_key(raw_name);
     let fam_key = normalize_family_key(raw_name);
@@ -257,6 +318,25 @@ pub fn matches_design_font(raw_name: &str, f: &crate::server::state::FontRecord)
     if cand_italic != req_italic {
         return false;
     }
+
+    let req_width = parse_width_class(raw_name);
+    let cand_width = [
+        f.family.as_deref(),
+        f.post_script_name.as_deref(),
+        f.display_name.as_deref(),
+        f.style.as_deref(),
+        Some(file_stem),
+    ]
+    .into_iter()
+    .flatten()
+    .map(parse_width_class)
+    .find(|&w| w != 0)
+    .unwrap_or(0);
+
+    if cand_width != req_width {
+        return false;
+    }
+
     if f.is_variable {
         return true;
     }
@@ -1435,5 +1515,44 @@ mod tests {
             GoogleFontsManager::parse_style_weight_italic("Roboto-ThinItalic"),
             (100, true)
         );
+    }
+
+    #[test]
+    fn test_width_parity_prevents_condensed_matching_regular() {
+        let mut myriad_cond = make_font(
+            10302,
+            "Myriad Pro Cond",
+            "MyriadPro-Cond",
+            "local",
+            true,
+            false,
+        );
+        myriad_cond.name = "Myriad Pro-Condensed-2.otf".to_string();
+        myriad_cond.display_name = Some("Myriad Pro Cond".to_string());
+        myriad_cond.style = Some("Regular".to_string());
+        myriad_cond.weight = 400;
+
+        assert!(!matches_design_font("MyriadPro-Regular", &myriad_cond));
+        assert!(matches_design_font("MyriadPro-Cond", &myriad_cond));
+        assert!(matches_design_font("MyriadPro-Condensed", &myriad_cond));
+
+        let myriad_reg = make_font(
+            10303,
+            "Myriad Pro",
+            "MyriadPro-Regular",
+            "local",
+            true,
+            false,
+        );
+        assert!(matches_design_font("MyriadPro-Regular", &myriad_reg));
+        assert!(!matches_design_font("MyriadPro-Condensed", &myriad_reg));
+
+        // Guard against substring false positives
+        assert_eq!(parse_width_class("Second-Regular"), 0);
+        assert_eq!(parse_width_class("Condor-Regular"), 0);
+        assert_eq!(parse_width_class("Express-Regular"), 0);
+        assert_eq!(parse_width_class("HelveticaNeue-CondensedBold"), -1);
+        assert_eq!(parse_width_class("HelveticaNeue-ExtraCondensedBold"), -2);
+        assert_eq!(parse_width_class("Covington Exp Bold"), 1);
     }
 }

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Response, Server, StatusCode};
 
 use super::state::{AppState, PendingAdobeDocument};
@@ -562,7 +562,80 @@ impl AdobeListener {
         None
     }
 
-    /// Searches candidate directories for a design file matching `doc_name`, checking root directories directly first.
+    /// Resolves an open document's full disk path from `%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk`.
+    /// This finds design files located on arbitrary drives or custom work folders (e.g. `D:\`, `E:\`,
+    /// `C:\work 27\...`) without crawling entire disks.
+    #[cfg(windows)]
+    fn resolve_from_windows_recent(doc_name: &str) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let appdata = env::var("APPDATA").ok()?;
+        let recent_dir = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Recent");
+        if !recent_dir.is_dir() {
+            return None;
+        }
+
+        // Guard against any path separators in window titles
+        let clean_name = Path::new(doc_name).file_name()?.to_str()?;
+        let expected_lnk_low = format!("{}.lnk", clean_name).to_ascii_lowercase();
+        let mut lnk_path = recent_dir.join(format!("{}.lnk", clean_name));
+        if !lnk_path.is_file() {
+            let entries = fs::read_dir(&recent_dir).ok()?;
+            let mut found = None;
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                    if fname.to_ascii_lowercase() == expected_lnk_low && p.is_file() {
+                        found = Some(p);
+                        break;
+                    }
+                }
+            }
+            lnk_path = found?;
+        }
+
+        // Pass shortcut path via env var to prevent shell/quote injection and handle Unicode paths
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .env("FONTIVO_LNK", &lnk_path)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (New-Object -ComObject WScript.Shell).CreateShortcut($env:FONTIVO_LNK).TargetPath",
+            ])
+            .output()
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+        let target_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if target_str.is_empty() {
+            return None;
+        }
+        let target = PathBuf::from(&target_str);
+        if target.is_file() {
+            let target_name = target.file_name()?.to_str()?;
+            if target_name.eq_ignore_ascii_case(clean_name) {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    fn resolve_from_windows_recent(_doc_name: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Searches candidate directories for a design file matching `doc_name`, checking root directories directly first,
+    /// then Windows Recent shortcuts (for custom work folders/drives), then a bounded recursive walk.
     pub fn resolve_adobe_document_path(
         doc_name: &str,
         search_roots: &[PathBuf],
@@ -592,7 +665,13 @@ impl AdobeListener {
             }
         }
 
-        // 2. Bounded recursive search for subdirectories (e.g. project subfolders)
+        // 2. Check Windows Recent shortcuts (%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk)
+        // to locate open files residing in custom project folders or secondary drives.
+        if let Some(recent_match) = Self::resolve_from_windows_recent(doc_name) {
+            return Some(recent_match);
+        }
+
+        // 3. Bounded recursive search for subdirectories (e.g. project subfolders)
         fn walk_limited(
             dir: &Path,
             target_low: &str,
@@ -833,10 +912,12 @@ impl AdobeListener {
     /// `.ai` / `.indd` documents via `AdobeScanner`, and queues pending font activation alerts.
     pub fn start_window_monitor(state: Arc<RwLock<AppState>>) {
         thread::spawn(move || {
-            let mut path_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
+            let mut path_cache: HashMap<String, PathBuf> = HashMap::new();
+            let mut miss_retry_after: HashMap<String, Instant> = HashMap::new();
             let mut scanned_mtime: HashMap<String, (u64, PendingAdobeDocument)> = HashMap::new();
             let mut session_docs: HashMap<String, (String, String, String)> = HashMap::new();
             let search_roots = Self::default_design_search_roots();
+            let miss_cooldown = Duration::from_secs(15);
 
             loop {
                 let (running_apps, open_docs) = Self::enumerate_open_adobe_windows();
@@ -874,17 +955,29 @@ impl AdobeListener {
 
                 for (doc_id, (app_name, window_title, doc_name)) in sorted_session {
                     let key = doc_name.to_ascii_lowercase();
-                    let resolved_path: Option<PathBuf> = if let Some(Some(p)) = path_cache.get(&key)
-                    {
-                        Some(p.clone())
-                    } else if let Some(found) =
-                        Self::resolve_adobe_document_path(&doc_name, &search_roots)
-                    {
-                        path_cache.insert(key, Some(found.clone()));
-                        Some(found)
-                    } else {
-                        None
-                    };
+                    let resolved_path: Option<PathBuf> =
+                        if let Some(cached_path) = path_cache.get(&key).cloned() {
+                            if cached_path.is_file() {
+                                Some(cached_path)
+                            } else {
+                                path_cache.remove(&key);
+                                None
+                            }
+                        } else if miss_retry_after
+                            .get(&key)
+                            .is_some_and(|retry_at| Instant::now() < *retry_at)
+                        {
+                            None
+                        } else if let Some(found) =
+                            Self::resolve_adobe_document_path(&doc_name, &search_roots)
+                        {
+                            miss_retry_after.remove(&key);
+                            path_cache.insert(key, found.clone());
+                            Some(found)
+                        } else {
+                            miss_retry_after.insert(key, Instant::now() + miss_cooldown);
+                            None
+                        };
 
                     let mtime_sec = resolved_path
                         .as_ref()
