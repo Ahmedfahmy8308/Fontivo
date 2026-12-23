@@ -227,5 +227,9 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
     expect(html).toContain("الحزمة الأساسية 001 — الخطوط العربية");
     expect(html).toContain('data-testid="cloud-activate-all-btn"');
     expect(html).toContain("تفعيل جميع الحزم بالرام");
+    expect(html).toContain('data-testid="cloud-install-all-btn"');
+    expect(html).toContain("تثبيت جميع الحزم دائماً");
+    expect(html).toContain('data-testid="cloud-uninstall-all-btn"');
+    expect(html).toContain("إلغاء تثبيت جميع الحزم");
   });
 });

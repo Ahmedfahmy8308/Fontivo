@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Windows Recent Document Resolution (`adobe_listener.rs`)**: Added `resolve_from_windows_recent()` to resolve open Adobe documents from `%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk` via `WScript.Shell` when files reside in custom work folders or secondary drives, plus a 15-second miss cooldown and `is_file()` cache invalidation.
   - **Font Width Parity (`routes/adobe.rs`)**: Enforced token-boundary width class matching (`Compressed`, `Condensed`/`Narrow`, `Normal`, `Expanded`/`Wide`) in `matches_design_font()` so `MyriadPro-Cond` never falsely satisfies `MyriadPro-Regular`.
   - **Updated Adobe Bridge Docs (`docs/adobe-integration.md`)**: Aligned port `27715` protocol docs with the embedded HTTP/1.1 + JSON-RPC 2.0 server.
-- **One-Click Activate All Cloud Packs (`CloudPacksView` + `POST /api/catalog/activate-all`)**: Added a dedicated **"تفعيل جميع الحزم بالرام" / "Activate All in RAM"** button in the Cloud Font Packs Hub header to activate all downloaded Cloud Pack fonts in memory with a single click.
+- **One-Click Cloud Pack Batch Controls (`CloudPacksView` + `/api/catalog/{activate-all,install-all,uninstall-all}`)**: Added a dedicated batch action bar in the Cloud Font Packs Hub to **Activate All in RAM**, **Install All Permanently** into Windows/System Fonts, or **Uninstall All from System** (with inline confirmation, protected system-font guards, persistent file cleanup across restarts, and coalesced `WM_FONTCHANGE` broadcasts).
 
 ---
 

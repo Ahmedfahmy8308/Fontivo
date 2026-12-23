@@ -1667,7 +1667,9 @@ impl AppState {
             }
         };
 
-        let validate_rel_segments = |segs: &[String], is_extracted_root: bool| -> Result<(), (u16, String)> {
+        let validate_rel_segments = |segs: &[String],
+                                     is_extracted_root: bool|
+         -> Result<(), (u16, String)> {
             if segs.is_empty() {
                 return Err((
                     400,
@@ -1735,12 +1737,9 @@ impl AppState {
             if !candidate.is_dir() {
                 return Err((400, "Target folderPath is not a directory".to_string()));
             }
-            let canon_target = candidate.canonicalize().map_err(|e| {
-                (
-                    400,
-                    format!("Failed to resolve target folderPath: {}", e),
-                )
-            })?;
+            let canon_target = candidate
+                .canonicalize()
+                .map_err(|e| (400, format!("Failed to resolve target folderPath: {}", e)))?;
 
             let mut matched_root = false;
             for (root, is_ext) in &allowed_roots {
@@ -1961,30 +1960,32 @@ impl AppState {
 
         let trimmed_new = raw_new.trim().trim_matches('.').trim();
         if trimmed_new.is_empty() {
-            return Err((400, "Invalid newName: cannot be empty or dots only".to_string()));
+            return Err((
+                400,
+                "Invalid newName: cannot be empty or dots only".to_string(),
+            ));
         }
 
         let upper = trimmed_new.to_ascii_uppercase();
         let base_upper = upper.split('.').next().unwrap_or(&upper);
         const RESERVED: &[&str] = &[
             "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
-            "LPT9",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
         ];
         if RESERVED.contains(&base_upper) {
             return Err((
                 400,
-                format!("Invalid newName: '{}' is a reserved OS device name", trimmed_new),
+                format!(
+                    "Invalid newName: '{}' is a reserved OS device name",
+                    trimmed_new
+                ),
             ));
         }
 
         let imported_root = self.get_imported_fonts_dir();
-        let canon_imported_root = imported_root.canonicalize().map_err(|e| {
-            (
-                500,
-                format!("Failed to resolve Imported fonts root: {}", e),
-            )
-        })?;
+        let canon_imported_root = imported_root
+            .canonicalize()
+            .map_err(|e| (500, format!("Failed to resolve Imported fonts root: {}", e)))?;
 
         let candidate = if Path::new(raw_old).is_absolute() {
             PathBuf::from(raw_old)
@@ -2019,12 +2020,9 @@ impl AppState {
             return Err((404, "Imported folder not found".to_string()));
         }
 
-        let canon_old = candidate.canonicalize().map_err(|e| {
-            (
-                400,
-                format!("Failed to resolve oldPath directory: {}", e),
-            )
-        })?;
+        let canon_old = candidate
+            .canonicalize()
+            .map_err(|e| (400, format!("Failed to resolve oldPath directory: {}", e)))?;
 
         // Strictly enforce direct child of Fonts/Imported/
         if canon_old.parent() != Some(canon_imported_root.as_path()) {
@@ -2055,10 +2053,7 @@ impl AppState {
         if new_dir_canon.exists() && !old_name.eq_ignore_ascii_case(trimmed_new) {
             return Err((
                 409,
-                format!(
-                    "An Imported folder named '{}' already exists",
-                    trimmed_new
-                ),
+                format!("An Imported folder named '{}' already exists", trimmed_new),
             ));
         }
 
@@ -2083,8 +2078,8 @@ impl AppState {
         let mut reactivate_ids: Vec<usize> = Vec::new();
         for f in &self.fonts {
             let fk = normalize_font_path_key(&f.path);
-            let matches_old = old_keys.iter().any(|k| fk == *k)
-                || old_prefixes.iter().any(|p| fk.starts_with(p));
+            let matches_old =
+                old_keys.iter().any(|k| fk == *k) || old_prefixes.iter().any(|p| fk.starts_with(p));
             if matches_old && (self.active_font_ids.contains(&f.id) || f.is_active) {
                 let _ = self.activator.deactivate_ram(&f.path);
                 reactivate_ids.push(f.id);
@@ -2092,12 +2087,8 @@ impl AppState {
         }
 
         // Perform atomic rename on disk
-        fs::rename(&canon_old, &new_dir_canon).map_err(|e| {
-            (
-                500,
-                format!("Failed to rename folder on disk: {}", e),
-            )
-        })?;
+        fs::rename(&canon_old, &new_dir_canon)
+            .map_err(|e| (500, format!("Failed to rename folder on disk: {}", e)))?;
 
         let clean_new_dir = strip_windows_verbatim_prefix(
             &new_dir_canon
@@ -2134,10 +2125,7 @@ impl AppState {
 
         // Rename matching collection key cleanly
         if let Some(old_ids) = self.collections.remove(&old_name) {
-            let entry = self
-                .collections
-                .entry(trimmed_new.to_string())
-                .or_default();
+            let entry = self.collections.entry(trimmed_new.to_string()).or_default();
             for id in old_ids {
                 if !entry.contains(&id) {
                     entry.push(id);

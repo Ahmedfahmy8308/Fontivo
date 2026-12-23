@@ -260,7 +260,10 @@ impl AutoUpdater {
 
         // 2. Fontivo static CDN manifest schema (`desktop.version` + `desktop.platforms`)
         if let Some(desktop_ver) = json["desktop"]["version"].as_str() {
-            let latest_version = desktop_ver.trim().trim_start_matches(['v', 'V']).to_string();
+            let latest_version = desktop_ver
+                .trim()
+                .trim_start_matches(['v', 'V'])
+                .to_string();
             if !latest_version.is_empty() {
                 let platform_key = if cfg!(windows) {
                     "windows"
@@ -505,11 +508,12 @@ impl AutoUpdater {
                         if parsed.sha256_checksum.is_none() {
                             if let Ok(raw_json) = serde_json::from_str::<serde_json::Value>(&text) {
                                 if let Some(assets) = raw_json["assets"].as_array() {
-                                    parsed.sha256_checksum = Self::resolve_sha256_from_release_assets(
-                                        &agent,
-                                        assets,
-                                        Self::expected_release_asset_name(),
-                                    );
+                                    parsed.sha256_checksum =
+                                        Self::resolve_sha256_from_release_assets(
+                                            &agent,
+                                            assets,
+                                            Self::expected_release_asset_name(),
+                                        );
                                 }
                             }
                         }
@@ -566,8 +570,10 @@ impl AutoUpdater {
             Ok(discovered)
         } else if discovered.has_update {
             let same_ready_version = current_state.status == "ready_to_install"
-                && Self::compare_versions(&discovered.latest_version, &current_state.latest_version)
-                    <= 0;
+                && Self::compare_versions(
+                    &discovered.latest_version,
+                    &current_state.latest_version,
+                ) <= 0;
             if !same_ready_version && current_state.status != "downloading" {
                 discovered.status = "downloading".to_string();
                 *UPDATER_STATE.write().unwrap() = discovered.clone();

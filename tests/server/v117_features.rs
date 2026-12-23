@@ -110,3 +110,122 @@ fn test_open_url_allows_valid_https_url() {
 
     let _ = fs::remove_dir_all(&temp_data);
 }
+
+#[test]
+fn test_catalog_batch_activate_install_uninstall_endpoints() {
+    use Fontivo::server::state::FontRecord;
+
+    let temp_data = make_temp_dir("fontivo_v119_catalog_batch");
+    let (base, state) = start_isolated_server(&temp_data);
+
+    // Seed a protected Windows system font — catalog batch endpoints must strictly ignore it.
+    {
+        let mut st = state.write().unwrap();
+        st.fonts.push(FontRecord {
+            id: 1,
+            name: "Arial".to_string(),
+            path: r"C:\Windows\Fonts\arial.ttf".to_string(),
+            category: "Sans-Serif".to_string(),
+            sub_category: None,
+            family: Some("Arial".to_string()),
+            format: "TTF".to_string(),
+            size: 1024,
+            is_arabic: false,
+            is_latin: true,
+            is_bilingual: false,
+            is_variable: false,
+            weight: 400,
+            source: "system".to_string(),
+            is_active: true,
+            is_favorite: false,
+            display_name: Some("Arial".to_string()),
+            style: Some("Regular".to_string()),
+            post_script_name: Some("ArialMT".to_string()),
+            glyph_count: Some(500),
+            has_tashkeel: false,
+            has_extended_arabic: false,
+            has_arabic_numerals: false,
+            has_western_numerals: true,
+            is_local: true,
+        });
+    }
+
+    for endpoint in [
+        "/api/catalog/activate-all",
+        "/api/catalog/install-all",
+        "/api/catalog/uninstall-all",
+    ] {
+        let resp = ureq::post(&format!("{}{}", base, endpoint))
+            .call()
+            .unwrap_or_else(|e| panic!("POST {} failed: {:?}", endpoint, e));
+        assert_eq!(resp.status(), 200);
+        let body = resp_json(resp);
+        assert_eq!(body["success"], true);
+        assert_eq!(
+            body["totalPackFonts"], 0,
+            "{} must ignore system fonts",
+            endpoint
+        );
+    }
+
+    // Seed a non-existent Cloud Pack font record; uninstall-all should safely classify it
+    // as notInstalled (never failing or touching system fonts) and clear active state.
+    {
+        let mut st = state.write().unwrap();
+        st.fonts.push(FontRecord {
+            id: 2,
+            name: "FontivoTestPackFont-Regular".to_string(),
+            path: temp_data
+                .join("Fonts")
+                .join("Packs")
+                .join("pack-001")
+                .join("FontivoTestPackFont-Regular.ttf")
+                .to_string_lossy()
+                .to_string(),
+            category: "Arabic".to_string(),
+            sub_category: Some("pack-001".to_string()),
+            family: Some("Fontivo Test Pack Font".to_string()),
+            format: "TTF".to_string(),
+            size: 2048,
+            is_arabic: true,
+            is_latin: true,
+            is_bilingual: true,
+            is_variable: false,
+            weight: 400,
+            source: "cloud".to_string(),
+            is_active: true,
+            is_favorite: false,
+            display_name: Some("Fontivo Test Pack Font".to_string()),
+            style: Some("Regular".to_string()),
+            post_script_name: Some("FontivoTestPackFont-Regular".to_string()),
+            glyph_count: Some(420),
+            has_tashkeel: true,
+            has_extended_arabic: false,
+            has_arabic_numerals: true,
+            has_western_numerals: true,
+            is_local: true,
+        });
+        st.active_font_ids.insert(2);
+    }
+
+    let uninst = resp_json(
+        ureq::post(&format!("{}/api/catalog/uninstall-all", base))
+            .call()
+            .expect("POST /api/catalog/uninstall-all should succeed"),
+    );
+    assert_eq!(uninst["success"], true);
+    assert_eq!(uninst["totalPackFonts"], 1);
+    assert_eq!(uninst["uninstalledCount"], 0);
+    assert_eq!(uninst["notInstalledCount"], 1);
+    assert_eq!(uninst["failedCount"], 0);
+
+    {
+        let st = state.read().unwrap();
+        assert!(!st.active_font_ids.contains(&2));
+        assert!(!st.fonts.iter().find(|f| f.id == 2).unwrap().is_active);
+        // System font remains completely untouched
+        assert!(st.fonts.iter().find(|f| f.id == 1).unwrap().is_active);
+    }
+
+    let _ = fs::remove_dir_all(&temp_data);
+}

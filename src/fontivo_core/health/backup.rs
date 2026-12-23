@@ -931,10 +931,8 @@ pub fn get_fontivo_backups_in(backups_root: &Path) -> Vec<BackupFolderInfo> {
                                     .as_str()
                                     .unwrap_or("pure_windows")
                                     .to_string();
-                                let array_count = val["fonts"]
-                                    .as_array()
-                                    .map(|a| a.len())
-                                    .unwrap_or(0);
+                                let array_count =
+                                    val["fonts"].as_array().map(|a| a.len()).unwrap_or(0);
                                 let removed_count = val["removedCount"]
                                     .as_u64()
                                     .map(|v| v as usize)
@@ -943,7 +941,11 @@ pub fn get_fontivo_backups_in(backups_root: &Path) -> Vec<BackupFolderInfo> {
                                             .as_array()
                                             .map(|a| {
                                                 a.iter()
-                                                    .filter(|f| !f["scheduledReboot"].as_bool().unwrap_or(false))
+                                                    .filter(|f| {
+                                                        !f["scheduledReboot"]
+                                                            .as_bool()
+                                                            .unwrap_or(false)
+                                                    })
                                                     .count()
                                             })
                                             .unwrap_or(0)
@@ -956,7 +958,11 @@ pub fn get_fontivo_backups_in(backups_root: &Path) -> Vec<BackupFolderInfo> {
                                             .as_array()
                                             .map(|a| {
                                                 a.iter()
-                                                    .filter(|f| f["scheduledReboot"].as_bool().unwrap_or(false))
+                                                    .filter(|f| {
+                                                        f["scheduledReboot"]
+                                                            .as_bool()
+                                                            .unwrap_or(false)
+                                                    })
                                                     .count()
                                             })
                                             .unwrap_or(0)

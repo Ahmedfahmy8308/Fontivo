@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Layers,
   Zap,
+  HardDrive,
+  Trash2,
 } from "lucide-react";
 import { safeFetchJson } from "../../utils/safeFetch";
 import {
@@ -156,6 +158,10 @@ export default function CloudPacksView({
   >({});
   const [isDownloadingAll, setIsDownloadingAll] = useState<boolean>(false);
   const [isActivatingAll, setIsActivatingAll] = useState<boolean>(false);
+  const [isInstallingAll, setIsInstallingAll] = useState<boolean>(false);
+  const [isUninstallingAll, setIsUninstallingAll] = useState<boolean>(false);
+  const [confirmUninstallAll, setConfirmUninstallAll] =
+    useState<boolean>(false);
   const [checkingUpdates, setCheckingUpdates] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<{
     type: "success" | "error" | "info";
@@ -600,14 +606,18 @@ export default function CloudPacksView({
     }
   };
 
+  const isBatchBusy =
+    isActivatingAll || isInstallingAll || isUninstallingAll;
+
   const handleActivateAllPacks = async () => {
-    if (isActivatingAll) return;
+    if (isBatchBusy) return;
     setIsActivatingAll(true);
+    setConfirmUninstallAll(false);
     setBannerMsg(null);
     try {
       const res = await safeFetchJson<any>("/api/catalog/activate-all", {
         method: "POST",
-        timeoutMs: 30000,
+        timeoutMs: 60000,
       });
       if (res && res.success) {
         const activated = Number(res.activatedCount ?? 0);
@@ -648,6 +658,122 @@ export default function CloudPacksView({
       });
     } finally {
       setIsActivatingAll(false);
+    }
+  };
+
+  const handleInstallAllPacks = async () => {
+    if (isBatchBusy) return;
+    setIsInstallingAll(true);
+    setConfirmUninstallAll(false);
+    setBannerMsg(null);
+    try {
+      const res = await safeFetchJson<any>("/api/catalog/install-all", {
+        method: "POST",
+        timeoutMs: 180000,
+      });
+      if (res && res.success) {
+        const installed = Number(res.installedCount ?? 0);
+        const total = Number(res.totalPackFonts ?? 0);
+        const failed = Number(res.failedCount ?? 0);
+        if (total === 0) {
+          setBannerMsg({
+            type: "info",
+            text: isRtl
+              ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم ثبّتها على الجهاز بضغطة واحدة."
+              : "No downloaded pack fonts found yet. Download packs first, then install them permanently.",
+          });
+        } else {
+          setBannerMsg({
+            type: failed > 0 && installed === 0 ? "error" : "success",
+            text: isRtl
+              ? `تم تثبيت ${installed.toLocaleString()} من أصل ${total.toLocaleString()} خطاً من الحزم السحابية بشكل دائم على الجهاز.${failed > 0 ? ` (تعذر تثبيت ${failed.toLocaleString()} خط)` : ""}`
+              : `Permanently installed ${installed.toLocaleString()} of ${total.toLocaleString()} Cloud Pack fonts on the system.${failed > 0 ? ` (${failed.toLocaleString()} failed)` : ""}`,
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        }
+      } else {
+        setBannerMsg({
+          type: "error",
+          text: isRtl
+            ? "تعذر تثبيت حزم الخطوط بشكل دائم."
+            : "Failed to permanently install cloud pack fonts.",
+        });
+      }
+    } catch (e: any) {
+      setBannerMsg({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "تعذر تثبيت حزم الخطوط بشكل دائم."
+            : "Failed to permanently install cloud pack fonts."),
+      });
+    } finally {
+      setIsInstallingAll(false);
+    }
+  };
+
+  const handleUninstallAllPacks = async () => {
+    if (isBatchBusy) return;
+    setIsUninstallingAll(true);
+    setConfirmUninstallAll(false);
+    setBannerMsg(null);
+    try {
+      const res = await safeFetchJson<any>("/api/catalog/uninstall-all", {
+        method: "POST",
+        timeoutMs: 180000,
+      });
+      if (res && res.success) {
+        const uninstalled = Number(res.uninstalledCount ?? 0);
+        const notInstalled = Number(res.notInstalledCount ?? 0);
+        const total = Number(res.totalPackFonts ?? 0);
+        const failed = Number(res.failedCount ?? 0);
+        if (total === 0) {
+          setBannerMsg({
+            type: "info",
+            text: isRtl
+              ? "لا توجد خطوط حزم سحابية منزلة في المكتبة لإلغاء تثبيتها."
+              : "No downloaded Cloud Pack fonts found in the library to uninstall.",
+          });
+        } else if (uninstalled === 0 && failed === 0) {
+          setBannerMsg({
+            type: "info",
+            text: isRtl
+              ? `لم يتم العثور على خطوط مثبتة بشكل دائم من الحزم السحابية في Windows Fonts (تم فحص ${notInstalled.toLocaleString()} خط).`
+              : `No permanently installed Cloud Pack fonts were found in system fonts (checked ${notInstalled.toLocaleString()} fonts).`,
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        } else {
+          setBannerMsg({
+            type: failed > 0 && uninstalled === 0 ? "error" : "success",
+            text: isRtl
+              ? `تم إلغاء تثبيت ${uninstalled.toLocaleString()} خطاً من الحزم السحابية من الجهاز (Windows Fonts) مع الإبقاء على نسخ الحزم داخل مكتبة Fontivo.${failed > 0 ? ` (تعذر إزالة ${failed.toLocaleString()} خط)` : ""}`
+              : `Uninstalled ${uninstalled.toLocaleString()} Cloud Pack fonts from system fonts while keeping downloaded packs intact in Fontivo.${failed > 0 ? ` (${failed.toLocaleString()} failed)` : ""}`,
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        }
+      } else {
+        setBannerMsg({
+          type: "error",
+          text: isRtl
+            ? "تعذر إلغاء تثبيت خطوط الحزم السحابية من الجهاز."
+            : "Failed to uninstall Cloud Pack fonts from the system.",
+        });
+      }
+    } catch (e: any) {
+      setBannerMsg({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "تعذر إلغاء تثبيت خطوط الحزم السحابية من الجهاز."
+            : "Failed to uninstall Cloud Pack fonts from the system."),
+      });
+    } finally {
+      setIsUninstallingAll(false);
     }
   };
 
@@ -830,34 +956,6 @@ export default function CloudPacksView({
             </button>
 
             <button
-              type="button"
-              data-testid="cloud-activate-all-btn"
-              onClick={handleActivateAllPacks}
-              disabled={isActivatingAll}
-              className="h-9 px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              title={
-                isRtl
-                  ? "تفعيل جميع خطوط الحزم المنزلة بالرام فوراً"
-                  : "Activate all downloaded Cloud Pack fonts in RAM"
-              }
-            >
-              {isActivatingAll ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Zap className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {isActivatingAll
-                  ? isRtl
-                    ? "جاري التفعيل..."
-                    : "Activating..."
-                  : isRtl
-                    ? "تفعيل جميع الحزم بالرام"
-                    : "Activate All in RAM"}
-              </span>
-            </button>
-
-            <button
               onClick={handleDownloadAll}
               disabled={isDownloadingAll || hasActiveDownloads}
               className="h-9 px-4 rounded-xl bg-[var(--color-action)] hover:bg-[var(--color-action-hover)] text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-60"
@@ -878,6 +976,148 @@ export default function CloudPacksView({
               </span>
             </button>
           </div>
+        </div>
+
+        {/* Dedicated Batch Actions Strip for Downloaded Cloud Packs */}
+        <div className="p-3.5 sm:px-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--color-action)]/12 border border-[var(--color-action)]/25 flex items-center justify-center shrink-0">
+                <Layers className="w-4 h-4 text-[var(--color-action)]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--color-text-header)]">
+                  {isRtl
+                    ? "تثبيت وتفعيل جميع حزم الكتالوج بضغطة واحدة"
+                    : "One-Click Batch Control for Downloaded Cloud Packs"}
+                </div>
+                <div className="text-[11px] text-[var(--color-text-muted)]">
+                  {isRtl
+                    ? "تحكّم كامل في تفعيل خطوط الحزم بالرام أو تثبيتها وإزالتها بشكل دائم من خطوط النظام (Windows Fonts)."
+                    : "Activate all Cloud Pack fonts in RAM, install them permanently in System Fonts, or uninstall them cleanly."}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="cloud-activate-all-btn"
+                onClick={handleActivateAllPacks}
+                disabled={isBatchBusy}
+                className="h-9 px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                title={
+                  isRtl
+                    ? "تفعيل جميع خطوط الحزم المنزلة بالرام فوراً"
+                    : "Activate all downloaded Cloud Pack fonts in RAM"
+                }
+              >
+                {isActivatingAll ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Zap className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isActivatingAll
+                    ? isRtl
+                      ? "جاري التفعيل..."
+                      : "Activating..."
+                    : isRtl
+                      ? "تفعيل جميع الحزم بالرام"
+                      : "Activate All in RAM"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="cloud-install-all-btn"
+                onClick={handleInstallAllPacks}
+                disabled={isBatchBusy}
+                className="h-9 px-3.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                title={
+                  isRtl
+                    ? "تثبيت جميع خطوط الحزم السحابية المنزلة على الجهاز بشكل دائم في Windows Fonts"
+                    : "Permanently install all downloaded Cloud Pack fonts into Windows/System Fonts"
+                }
+              >
+                {isInstallingAll ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <HardDrive className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isInstallingAll
+                    ? isRtl
+                      ? "جاري التثبيت الدائم..."
+                      : "Installing..."
+                    : isRtl
+                      ? "تثبيت جميع الحزم دائماً"
+                      : "Install All Permanently"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="cloud-uninstall-all-btn"
+                onClick={() => setConfirmUninstallAll((prev) => !prev)}
+                disabled={isBatchBusy}
+                className="h-9 px-3.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                title={
+                  isRtl
+                    ? "إلغاء تثبيت جميع خطوط الحزم السحابية من خطوط الجهاز (Windows Fonts) مع الإبقاء عليها داخل Fontivo"
+                    : "Uninstall all Cloud Catalog fonts from Windows/System Fonts while keeping downloaded packs in Fontivo"
+                }
+              >
+                {isUninstallingAll ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isUninstallingAll
+                    ? isRtl
+                      ? "جاري إلغاء التثبيت..."
+                      : "Uninstalling..."
+                    : isRtl
+                      ? "إلغاء تثبيت جميع الحزم"
+                      : "Uninstall All from System"}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {confirmUninstallAll && !isUninstallingAll && (
+            <div
+              data-testid="cloud-uninstall-all-confirm"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35"
+            >
+              <div className="flex items-start gap-2 text-xs text-rose-200 leading-relaxed">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>
+                  {isRtl
+                    ? "سيتم إزالة جميع خطوط الحزم السحابية من خطوط الجهاز (Windows Fonts) فقط، بدون المساس بخطوط النظام الأساسية وبدون حذف ملفات الحزم من مكتبة Fontivo."
+                    : "This will uninstall all Cloud Catalog fonts from System Fonts (Windows Fonts) only. Protected OS fonts and your downloaded pack files in Fontivo remain untouched."}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmUninstallAll(false)}
+                  className="h-8 px-3 rounded-lg bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-header)] transition cursor-pointer"
+                >
+                  {isRtl ? "إلغاء" : "Cancel"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="cloud-uninstall-all-confirm-btn"
+                  onClick={handleUninstallAllPacks}
+                  className="h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  {isRtl ? "تأكيد الإزالة من الجهاز" : "Confirm Uninstall"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live Aggregate Download Strip (Visible during active / queued / batch runs) */}

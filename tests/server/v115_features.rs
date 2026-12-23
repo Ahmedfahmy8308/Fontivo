@@ -93,9 +93,7 @@ fn test_folder_preview_custom_import_rename_and_zip_export() {
     // 1. POST /api/fonts/preview-folder (dry-run, no copy)
     let preview_resp = ureq::post(&format!("{}/api/fonts/preview-folder", base))
         .set("Content-Type", "application/json")
-        .send_string(
-            &serde_json::json!({ "folderPath": source_dir.to_string_lossy() }).to_string(),
-        )
+        .send_string(&serde_json::json!({ "folderPath": source_dir.to_string_lossy() }).to_string())
         .expect("preview-folder should return 200");
     let preview = resp_json(preview_resp);
     assert_eq!(preview["success"], true);
@@ -218,7 +216,10 @@ fn test_folder_preview_custom_import_rename_and_zip_export() {
         .contains("attachment; filename="));
 
     let mut zip_bytes = Vec::new();
-    export_resp.into_reader().read_to_end(&mut zip_bytes).unwrap();
+    export_resp
+        .into_reader()
+        .read_to_end(&mut zip_bytes)
+        .unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid ZIP archive");
     assert_eq!(archive.len(), 1);
     let entry_name = archive.by_index(0).unwrap().name().to_string();
@@ -237,7 +238,10 @@ fn test_folder_preview_custom_import_rename_and_zip_export() {
         base
     ))
     .call();
-    assert!(matches!(bad_imported_root, Err(ureq::Error::Status(403, _))));
+    assert!(matches!(
+        bad_imported_root,
+        Err(ureq::Error::Status(403, _))
+    ));
 
     let _ = fs::remove_dir_all(&temp_data);
     let _ = fs::remove_dir_all(&source_dir);
@@ -270,11 +274,7 @@ fn test_storage_breakdown_and_safe_cache_cleanup() {
     )
     .unwrap();
     fs::write(temp_data.join("Backups").join("bk.reg"), vec![5u8; 50]).unwrap();
-    fs::write(
-        temp_data.join("Workspaces").join("ws.json"),
-        vec![6u8; 60],
-    )
-    .unwrap();
+    fs::write(temp_data.join("Workspaces").join("ws.json"), vec![6u8; 60]).unwrap();
 
     let archives_dir = temp_data.join("Cache").join("PackArchives");
     fs::write(archives_dir.join("pack1.zip"), vec![7u8; 500]).unwrap();
@@ -299,7 +299,10 @@ fn test_storage_breakdown_and_safe_cache_cleanup() {
     assert_eq!(breakdown["workspaces"]["bytes"], 60);
     assert_eq!(breakdown["cache"]["bytes"], 940);
     assert_eq!(breakdown["cache"]["fileCount"], 4);
-    assert_eq!(breakdown["totalBytes"], 100 + 200 + 300 + 400 + 50 + 60 + 940);
+    assert_eq!(
+        breakdown["totalBytes"],
+        100 + 200 + 300 + 400 + 50 + 60 + 940
+    );
 
     // 2. POST /api/system/cleanup-cache
     let cleanup = resp_json(
@@ -331,7 +334,11 @@ fn test_workspace_handover_zip_bundle_export() {
     fs::create_dir_all(ws_root.join("Designs").join("Social")).unwrap();
 
     copy_real_ttf(&ws_root.join("Fonts").join("AcmeHeading.ttf"), 0);
-    fs::write(ws_root.join("Designs").join("Social").join("hero.png"), b"PNGDATA").unwrap();
+    fs::write(
+        ws_root.join("Designs").join("Social").join("hero.png"),
+        b"PNGDATA",
+    )
+    .unwrap();
 
     // Save workspace via API so palette.ase and styleguide.html can be generated/persisted
     let payload = serde_json::json!({
@@ -364,7 +371,10 @@ fn test_workspace_handover_zip_bundle_export() {
     );
 
     let mut zip_bytes = Vec::new();
-    bundle_resp.into_reader().read_to_end(&mut zip_bytes).unwrap();
+    bundle_resp
+        .into_reader()
+        .read_to_end(&mut zip_bytes)
+        .unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid handover ZIP");
 
     let mut names: Vec<String> = Vec::new();
@@ -397,7 +407,11 @@ fn test_workspace_handover_zip_bundle_export() {
     assert!(matches!(bad_id, Err(ureq::Error::Status(400, _))));
 
     // 3. Unknown workspace ID must return 404
-    let missing = ureq::get(&format!("{}/api/workspaces/does-not-exist/export-bundle", base)).call();
+    let missing = ureq::get(&format!(
+        "{}/api/workspaces/does-not-exist/export-bundle",
+        base
+    ))
+    .call();
     assert!(matches!(missing, Err(ureq::Error::Status(404, _))));
 
     let _ = fs::remove_dir_all(&temp_data);

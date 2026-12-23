@@ -84,7 +84,10 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
     fs::write(&corrupt, b"NOT_A_VALID_FONT_FILE_HEADER").unwrap();
 
     // Seed AppState with an existing copy of font_b in Fonts/Custom
-    let existing_b = temp_data.join("Fonts").join("Custom").join("existing_b.ttf");
+    let existing_b = temp_data
+        .join("Fonts")
+        .join("Custom")
+        .join("existing_b.ttf");
     fs::create_dir_all(existing_b.parent().unwrap()).unwrap();
     fs::copy(&font_b, &existing_b).unwrap();
     let existing_b_size = fs::metadata(&existing_b).unwrap().len() as usize;
@@ -127,9 +130,7 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
     // 1. Preview folder: must count accurately without copying or mutating state
     let preview_resp = ureq::post(&format!("{}/api/fonts/preview-folder", base))
         .set("Content-Type", "application/json")
-        .send_string(
-            &serde_json::json!({ "folderPath": src_dir.to_string_lossy() }).to_string(),
-        )
+        .send_string(&serde_json::json!({ "folderPath": src_dir.to_string_lossy() }).to_string())
         .expect("POST /api/fonts/preview-folder should succeed");
     assert_eq!(preview_resp.status(), 200);
     let preview = resp_json(preview_resp);
@@ -144,7 +145,11 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
         + fs::metadata(&corrupt).unwrap().len();
     assert_eq!(preview["totalBytes"].as_u64().unwrap(), expected_bytes);
     assert_eq!(state_arc.read().unwrap().fonts.len(), 1);
-    assert!(!temp_data.join("Fonts").join("Imported").join("Client Brand Pack").exists());
+    assert!(!temp_data
+        .join("Fonts")
+        .join("Imported")
+        .join("Client Brand Pack")
+        .exists());
 
     // Reject traversal & non-existent folder in preview
     let bad_preview = ureq::post(&format!("{}/api/fonts/preview-folder", base))
@@ -181,8 +186,22 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
     // Security rejections first:
     for (old_p, new_n) in [
         ("../Custom", "ValidName"),
-        (&temp_data.join("Fonts").join("Custom").to_string_lossy().to_string(), "ValidName"),
-        (&temp_data.join("Fonts").join("Imported").to_string_lossy().to_string(), "ValidName"),
+        (
+            &temp_data
+                .join("Fonts")
+                .join("Custom")
+                .to_string_lossy()
+                .to_string(),
+            "ValidName",
+        ),
+        (
+            &temp_data
+                .join("Fonts")
+                .join("Imported")
+                .to_string_lossy()
+                .to_string(),
+            "ValidName",
+        ),
         (&slice_dir.to_string_lossy().to_string(), "../Escape"),
         (&slice_dir.to_string_lossy().to_string(), "CON"),
         (&slice_dir.to_string_lossy().to_string(), "Bad/Name"),
@@ -264,7 +283,10 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
     assert!(disp.contains("attachment") && disp.contains(".zip"));
 
     let mut zip_bytes = Vec::new();
-    export_resp.into_reader().read_to_end(&mut zip_bytes).unwrap();
+    export_resp
+        .into_reader()
+        .read_to_end(&mut zip_bytes)
+        .unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .expect("exported bytes must be a valid ZIP archive");
     assert_eq!(archive.len(), 1);
@@ -276,7 +298,11 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
     );
 
     // Export folder security rejections
-    for bad_path in ["../Workspaces", "C:\\Windows\\Fonts", &src_dir.to_string_lossy()] {
+    for bad_path in [
+        "../Workspaces",
+        "C:\\Windows\\Fonts",
+        &src_dir.to_string_lossy(),
+    ] {
         let rej = ureq::get(&format!(
             "{}/api/fonts/export-folder?path={}",
             base,
@@ -372,10 +398,7 @@ fn test_system_storage_breakdown_and_cache_cleanup() {
 #[test]
 fn test_workspace_export_zip_handover_bundle() {
     let temp_data = make_temp_dir("fontivo_ws_zip_test");
-    let custom_font = temp_data
-        .join("Fonts")
-        .join("Custom")
-        .join("BrandSans.ttf");
+    let custom_font = temp_data.join("Fonts").join("Custom").join("BrandSans.ttf");
     copy_real_ttf(&custom_font, 0);
 
     let mut state = AppState::new();
@@ -467,7 +490,9 @@ fn test_workspace_export_zip_handover_bundle() {
         names.push(archive.by_index(i).unwrap().name().to_string());
     }
     assert!(
-        names.iter().any(|n| n.starts_with("Fonts/") && n.ends_with(".ttf")),
+        names
+            .iter()
+            .any(|n| n.starts_with("Fonts/") && n.ends_with(".ttf")),
         "ZIP must contain Fonts/*.ttf; got {:?}",
         names
     );
@@ -491,7 +516,11 @@ fn test_workspace_export_zip_handover_bundle() {
     let bad_id = ureq::get(&format!("{}/api/workspaces/..%2Fetc/export-zip", base)).call();
     assert!(matches!(bad_id, Err(ureq::Error::Status(400, _))));
 
-    let missing_id = ureq::get(&format!("{}/api/workspaces/does-not-exist/export-zip", base)).call();
+    let missing_id = ureq::get(&format!(
+        "{}/api/workspaces/does-not-exist/export-zip",
+        base
+    ))
+    .call();
     assert!(matches!(missing_id, Err(ureq::Error::Status(404, _))));
 
     let _ = fs::remove_dir_all(&temp_data);

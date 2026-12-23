@@ -413,7 +413,8 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .with_background_color((20, 13, 24, 255))
         .with_url(&url)
         .with_new_window_req_handler(|req_url, _features| {
-            if let Ok(validated) = Fontivo::server::routes::system::validate_external_url(&req_url) {
+            if let Ok(validated) = Fontivo::server::routes::system::validate_external_url(&req_url)
+            {
                 let _ = Fontivo::server::routes::system::launch_external_url(&validated);
             }
             wry::NewWindowResponse::Deny

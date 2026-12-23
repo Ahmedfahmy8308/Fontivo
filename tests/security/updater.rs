@@ -225,8 +225,8 @@ fn test_parse_site_cdn_manifest_fallback_and_strip_cli_footer() {
         }
     }"#;
 
-    let parsed =
-        AutoUpdater::parse_release_payload(site_manifest).expect("Must parse Fontivo-Site manifest");
+    let parsed = AutoUpdater::parse_release_payload(site_manifest)
+        .expect("Must parse Fontivo-Site manifest");
     assert_eq!(parsed.latest_version, "9.8.7");
     assert!(parsed.has_update);
     assert_eq!(parsed.status, "downloading");

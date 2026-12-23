@@ -762,7 +762,8 @@ fn test_validate_protected_fonts_post_op_and_undo_exact_entries() {
 
 #[test]
 fn test_get_fontivo_backups_counts_scheduled_reboot_fonts_from_manifest() {
-    let temp_data = env::temp_dir().join(format!("fontivo_backup_count_test_{}", std::process::id()));
+    let temp_data =
+        env::temp_dir().join(format!("fontivo_backup_count_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp_data);
     let backups_root = temp_data.join("Backups");
     let backup_id = "backup_9999999_pure_windows_test";
@@ -788,14 +789,23 @@ fn test_get_fontivo_backups_counts_scheduled_reboot_fonts_from_manifest() {
     .unwrap();
 
     let list = Fontivo::engine::health::backup::get_fontivo_backups_in(&backups_root);
-    let item = list.iter().find(|b| b.id == backup_id).expect("Backup must appear");
-    assert_eq!(item.total_fonts, 2, "Must count scheduledReboot fonts from manifest");
+    let item = list
+        .iter()
+        .find(|b| b.id == backup_id)
+        .expect("Backup must appear");
+    assert_eq!(
+        item.total_fonts, 2,
+        "Must count scheduledReboot fonts from manifest"
+    );
     assert_eq!(item.scheduled_reboot_count, 2);
     assert_eq!(item.removed_count, 0);
 
     Fontivo::engine::health::backup::delete_fontivo_backup_in(&backups_root, backup_id)
         .expect("Delete backup should succeed");
-    assert!(!backup_dir.exists(), "Backup folder should be removed on delete");
+    assert!(
+        !backup_dir.exists(),
+        "Backup folder should be removed on delete"
+    );
 
     let _ = fs::remove_dir_all(&temp_data);
 }

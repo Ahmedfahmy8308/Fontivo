@@ -68,10 +68,7 @@ pub fn filter_font_refs<'a>(st: &'a AppState, q: &HashMap<String, String>) -> Ve
             prefixes.push(norm_raw.clone());
         }
         if !Path::new(raw).is_absolute() {
-            let trimmed_rel = raw
-                .replace('/', "\\")
-                .trim_start_matches('\\')
-                .to_string();
+            let trimmed_rel = raw.replace('/', "\\").trim_start_matches('\\').to_string();
             let rel_under_fonts = if trimmed_rel.to_ascii_lowercase().starts_with("fonts\\") {
                 trimmed_rel[6..].to_string()
             } else {
@@ -126,7 +123,8 @@ pub fn filter_font_refs<'a>(st: &'a AppState, q: &HashMap<String, String>) -> Ve
 
             if let Some(ref src) = source_filter {
                 if !src.is_empty() && src != "all" {
-                    let matched = if src == "local_all" || src == "local-all" || src == "non_system" {
+                    let matched = if src == "local_all" || src == "local-all" || src == "non_system"
+                    {
                         crate::server::state::is_offline_non_system_font(f)
                     } else {
                         crate::server::state::resolve_font_source(f) == *src
@@ -604,82 +602,83 @@ pub fn compute_custom_buckets(st: &AppState) -> CustomBucketsResponse {
             _ => counts.custom += 1,
         }
 
-        let clean_path_buf = crate::server::state::strip_windows_verbatim_prefix(Path::new(&f.path));
+        let clean_path_buf =
+            crate::server::state::strip_windows_verbatim_prefix(Path::new(&f.path));
         let norm_p = clean_path_buf
             .to_string_lossy()
             .replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR);
         let low_p = norm_p.replace('/', "\\").to_ascii_lowercase();
 
-        let (folder_path, rel_path, dir_name) =
-            if let Some(idx) = low_p.find("\\fonts\\imported\\") {
-                let prefix_len = idx + "\\fonts\\imported\\".len();
-                let after = &norm_p[prefix_len..];
-                let seg = after
-                    .split(['\\', '/'])
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Imported");
-                (
-                    format!("{}{}", &norm_p[..prefix_len], seg),
-                    format!("Imported/{}", seg),
-                    seg.to_string(),
-                )
-            } else if let Some(idx) = low_p.find("\\fonts\\packs\\") {
-                let prefix_len = idx + "\\fonts\\packs\\".len();
-                let after = &norm_p[prefix_len..];
-                let seg = after
-                    .split(['\\', '/'])
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Packs");
-                (
-                    format!("{}{}", &norm_p[..prefix_len], seg),
-                    format!("Packs/{}", seg),
-                    seg.to_string(),
-                )
-            } else if let Some(idx) = low_p.find("\\extracted\\") {
-                let prefix_len = idx + "\\extracted\\".len();
-                let after = &norm_p[prefix_len..];
-                let seg = after
-                    .split(['\\', '/'])
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Packs");
-                (
-                    format!("{}{}", &norm_p[..prefix_len], seg),
-                    format!("Packs/{}", seg),
-                    seg.to_string(),
-                )
-            } else if let Some(idx) = low_p.find("\\fonts\\custom\\") {
-                let prefix_len = idx + "\\fonts\\custom".len();
-                (
-                    norm_p[..prefix_len].to_string(),
-                    "Custom".to_string(),
-                    "Custom".to_string(),
-                )
-            } else if low_p.ends_with("\\fonts\\custom") {
-                (norm_p.clone(), "Custom".to_string(), "Custom".to_string())
-            } else if let Some(idx) = low_p.find("\\fonts\\google\\") {
-                let prefix_len = idx + "\\fonts\\google".len();
-                (
-                    norm_p[..prefix_len].to_string(),
-                    "Google".to_string(),
-                    "Google".to_string(),
-                )
-            } else if low_p.ends_with("\\fonts\\google") {
-                (norm_p.clone(), "Google".to_string(), "Google".to_string())
-            } else if let Some(parent) = clean_path_buf.parent() {
-                let p_str = parent.to_string_lossy().to_string();
-                let seg = parent
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(bucket)
-                    .to_string();
-                (p_str, seg.clone(), seg)
-            } else {
-                continue;
-            };
+        let (folder_path, rel_path, dir_name) = if let Some(idx) = low_p.find("\\fonts\\imported\\")
+        {
+            let prefix_len = idx + "\\fonts\\imported\\".len();
+            let after = &norm_p[prefix_len..];
+            let seg = after
+                .split(['\\', '/'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Imported");
+            (
+                format!("{}{}", &norm_p[..prefix_len], seg),
+                format!("Imported/{}", seg),
+                seg.to_string(),
+            )
+        } else if let Some(idx) = low_p.find("\\fonts\\packs\\") {
+            let prefix_len = idx + "\\fonts\\packs\\".len();
+            let after = &norm_p[prefix_len..];
+            let seg = after
+                .split(['\\', '/'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Packs");
+            (
+                format!("{}{}", &norm_p[..prefix_len], seg),
+                format!("Packs/{}", seg),
+                seg.to_string(),
+            )
+        } else if let Some(idx) = low_p.find("\\extracted\\") {
+            let prefix_len = idx + "\\extracted\\".len();
+            let after = &norm_p[prefix_len..];
+            let seg = after
+                .split(['\\', '/'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Packs");
+            (
+                format!("{}{}", &norm_p[..prefix_len], seg),
+                format!("Packs/{}", seg),
+                seg.to_string(),
+            )
+        } else if let Some(idx) = low_p.find("\\fonts\\custom\\") {
+            let prefix_len = idx + "\\fonts\\custom".len();
+            (
+                norm_p[..prefix_len].to_string(),
+                "Custom".to_string(),
+                "Custom".to_string(),
+            )
+        } else if low_p.ends_with("\\fonts\\custom") {
+            (norm_p.clone(), "Custom".to_string(), "Custom".to_string())
+        } else if let Some(idx) = low_p.find("\\fonts\\google\\") {
+            let prefix_len = idx + "\\fonts\\google".len();
+            (
+                norm_p[..prefix_len].to_string(),
+                "Google".to_string(),
+                "Google".to_string(),
+            )
+        } else if low_p.ends_with("\\fonts\\google") {
+            (norm_p.clone(), "Google".to_string(), "Google".to_string())
+        } else if let Some(parent) = clean_path_buf.parent() {
+            let p_str = parent.to_string_lossy().to_string();
+            let seg = parent
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(bucket)
+                .to_string();
+            (p_str, seg.clone(), seg)
+        } else {
+            continue;
+        };
 
         let key = crate::server::state::normalize_font_path_key(&folder_path)
             .trim_end_matches('\\')

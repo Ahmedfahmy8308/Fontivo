@@ -234,9 +234,10 @@ where
             .as_u64()
             .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
             .unwrap_or_else(current_timestamp),
-        Some(serde_json::Value::String(s)) => {
-            s.trim().parse::<u64>().unwrap_or_else(|_| current_timestamp())
-        }
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse::<u64>()
+            .unwrap_or_else(|_| current_timestamp()),
         _ => current_timestamp(),
     })
 }
@@ -763,7 +764,10 @@ pub fn workspace_to_yaml(ws: &Workspace) -> String {
         yaml.push_str(&format!("description: \"{}\"\n", desc.replace('"', "\\\"")));
     }
     if let Some(ref deadline) = ws.deadline {
-        yaml.push_str(&format!("deadline: \"{}\"\n", deadline.replace('"', "\\\"")));
+        yaml.push_str(&format!(
+            "deadline: \"{}\"\n",
+            deadline.replace('"', "\\\"")
+        ));
     }
     yaml.push_str(&format!("updatedAt: {}\n", ws.updated_at));
 
@@ -799,7 +803,10 @@ pub fn workspace_to_yaml(ws: &Workspace) -> String {
     if !ws.custom_fonts.is_empty() {
         yaml.push_str("customFonts:\n");
         for cf in &ws.custom_fonts {
-            yaml.push_str(&format!("  - label: \"{}\"\n", cf.label.replace('"', "\\\"")));
+            yaml.push_str(&format!(
+                "  - label: \"{}\"\n",
+                cf.label.replace('"', "\\\"")
+            ));
             if let Some(ref name) = cf.name {
                 yaml.push_str(&format!("    name: \"{}\"\n", name.replace('"', "\\\"")));
             }
@@ -2037,18 +2044,34 @@ pub fn validate_relative_subfolder(raw: &str) -> Result<String, String> {
                 | "LPT8"
                 | "LPT9"
         ) {
-            return Err("Security violation: reserved OS device name in workspace path".to_string());
+            return Err(
+                "Security violation: reserved OS device name in workspace path".to_string(),
+            );
         }
         if !seg.chars().all(|c| {
             c.is_alphanumeric()
                 || matches!(
                     c,
-                    ' ' | '-' | '_' | '.' | '&' | '(' | ')' | '+' | ',' | '@' | '#' | '!' | '\'' | '[' | ']' | '~' | '='
+                    ' ' | '-'
+                        | '_'
+                        | '.'
+                        | '&'
+                        | '('
+                        | ')'
+                        | '+'
+                        | ','
+                        | '@'
+                        | '#'
+                        | '!'
+                        | '\''
+                        | '['
+                        | ']'
+                        | '~'
+                        | '='
                 )
         }) {
             return Err(
-                "Subfolder and asset path segments contain disallowed characters"
-                    .to_string(),
+                "Subfolder and asset path segments contain disallowed characters".to_string(),
             );
         }
     }
@@ -3290,11 +3313,22 @@ pub fn scan_workspace_folder(
 
                 if matches!(
                     ext.as_str(),
-                    "psd" | "ai" | "indd" | "pdf" | "svg" | "png" | "jpg" | "jpeg" | "webp" | "fig" | "xd"
+                    "psd"
+                        | "ai"
+                        | "indd"
+                        | "pdf"
+                        | "svg"
+                        | "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "webp"
+                        | "fig"
+                        | "xd"
                 ) {
                     *total_scanned += 1;
                     local_designs += 1;
-                    let extracted = if matches!(ext.as_str(), "psd" | "ai" | "indd" | "pdf" | "svg") {
+                    let extracted = if matches!(ext.as_str(), "psd" | "ai" | "indd" | "pdf" | "svg")
+                    {
                         crate::scanner::AdobeScanner::extract_font_names(&p).unwrap_or_default()
                     } else {
                         Vec::new()
@@ -3996,11 +4030,7 @@ pub fn import_local_design_files_into_workspace(
 
     if !designs.is_empty() {
         if let Some(ref mut ws) = ws_opt {
-            if !ws
-                .folders
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(clean_sub))
-            {
+            if !ws.folders.iter().any(|f| f.eq_ignore_ascii_case(clean_sub)) {
                 ws.folders.push(clean_sub.to_string());
                 let _ = save_workspace_to_disk(&ws_dir, ws);
             }
@@ -4186,7 +4216,12 @@ pub fn save_workspace_palette(
 
     let phys = sync_workspace_physical_files(&ws, &fonts_snapshot, ws.folder_path.as_deref())
         .ok()
-        .map(|d| d.join("Palettes").join("palette.ase").to_string_lossy().to_string());
+        .map(|d| {
+            d.join("Palettes")
+                .join("palette.ase")
+                .to_string_lossy()
+                .to_string()
+        });
 
     respond_json(
         req,
@@ -4511,9 +4546,7 @@ pub fn open_workspace_file(
         let opener = "open";
         #[cfg(not(target_os = "macos"))]
         let opener = "xdg-open";
-        let _ = std::process::Command::new(opener)
-            .arg(&launch_path)
-            .spawn();
+        let _ = std::process::Command::new(opener).arg(&launch_path).spawn();
     }
 
     respond_json(
@@ -4831,8 +4864,8 @@ pub fn export_workspace_zip(
     let mut cursor = Cursor::new(Vec::<u8>::new());
     {
         let mut zip_writer = zip::ZipWriter::new(&mut cursor);
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         // 1. Fonts/
         add_dir_to_zip(&mut zip_writer, &root.join("Fonts"), "Fonts", options);
@@ -4840,13 +4873,19 @@ pub fn export_workspace_zip(
         // 2. Palettes/palette.ase
         if palette_ase_path.is_file() {
             if let Ok(bytes) = fs::read(&palette_ase_path) {
-                if zip_writer.start_file("Palettes/palette.ase", options).is_ok() {
+                if zip_writer
+                    .start_file("Palettes/palette.ase", options)
+                    .is_ok()
+                {
                     let _ = zip_writer.write_all(&bytes);
                 }
             }
         } else if let Some(ref ws) = ws_opt {
             let ase_bytes = generate_ase_binary(&ws.palette);
-            if zip_writer.start_file("Palettes/palette.ase", options).is_ok() {
+            if zip_writer
+                .start_file("Palettes/palette.ase", options)
+                .is_ok()
+            {
                 let _ = zip_writer.write_all(&ase_bytes);
             }
         }

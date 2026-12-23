@@ -291,6 +291,22 @@ impl ApiServer {
                                 json_header,
                             )
                         }
+                        ("POST", "/api/catalog/install-all") => {
+                            routes::fonts::handle_catalog_install_all(
+                                req,
+                                &state,
+                                cors_origin,
+                                json_header,
+                            )
+                        }
+                        ("POST", "/api/catalog/uninstall-all") => {
+                            routes::fonts::handle_catalog_uninstall_all(
+                                req,
+                                &state,
+                                cors_origin,
+                                json_header,
+                            )
+                        }
                         ("POST", "/api/catalog/download-pack") => {
                             routes::fonts::handle_github_download_pack(
                                 req,

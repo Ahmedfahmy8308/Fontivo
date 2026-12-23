@@ -1311,17 +1311,33 @@ pub fn handle_uninstall_permanent(
         let mut st = state.write().unwrap();
         if let Some(font) = st.fonts.iter().find(|f| f.id == data.id).cloned() {
             let font_name = font.display_name.as_deref().unwrap_or(&font.name);
-            match st.activator.uninstall_permanent(font_name) {
-                Ok(msg) => {
+            let file_name = Path::new(&font.path).file_name().and_then(|f| f.to_str());
+            match st
+                .activator
+                .uninstall_permanent_with_file(font_name, file_name)
+            {
+                Ok(removed) => {
+                    let _ = st.activator.deactivate_ram(&font.path);
                     st.active_font_ids.remove(&font.id);
                     if let Some(f_mut) = st.fonts.iter_mut().find(|f| f.id == font.id) {
                         f_mut.is_active = false;
                     }
                     st.save_active_fonts();
+                    let msg = if removed {
+                        format!(
+                            "UNINSTALLED_PERMANENT: Successfully uninstalled '{}'",
+                            font_name
+                        )
+                    } else {
+                        format!(
+                            "UNINSTALLED_PERMANENT: No registered entry found for '{}'",
+                            font_name
+                        )
+                    };
                     respond_json(
                         req,
                         200,
-                        serde_json::json!({ "success": true, "id": font.id, "message": msg }),
+                        serde_json::json!({ "success": true, "id": font.id, "removed": removed, "message": msg }),
                         cors_origin,
                         json_header,
                     );
@@ -2202,6 +2218,33 @@ pub fn handle_catalog_download_all(
     respond_json(req, 200, res_obj, cors_origin, json_header);
 }
 
+/// Helper returning all local Cloud Pack font targets: (id, path, display_name, raw_name, is_active).
+fn collect_cloud_pack_font_targets(
+    st: &AppState,
+    require_exists: bool,
+) -> Vec<(usize, String, String, String, bool)> {
+    let packs_dir = LibraryStorageManager::get_packs_dir();
+    let norm_packs = crate::server::state::normalize_font_path_key(&packs_dir.to_string_lossy())
+        .trim_end_matches('\\')
+        .to_string();
+    let prefix = format!("{}\\", norm_packs);
+
+    let mut targets = Vec::new();
+    for f in &st.fonts {
+        let bucket = crate::server::state::classify_font_bucket(f);
+        if bucket == "system" {
+            continue;
+        }
+        let f_norm = crate::server::state::normalize_font_path_key(&f.path);
+        let in_packs = f_norm == norm_packs || f_norm.starts_with(&prefix);
+        if (in_packs || bucket == "cloud") && (!require_exists || Path::new(&f.path).exists()) {
+            let display = f.display_name.as_deref().unwrap_or(&f.name).to_string();
+            targets.push((f.id, f.path.clone(), display, f.name.clone(), f.is_active));
+        }
+    }
+    targets
+}
+
 /// POST /api/catalog/activate-all: activates all downloaded Cloud Pack fonts in RAM in one batch.
 pub fn handle_catalog_activate_all(
     req: Request,
@@ -2209,44 +2252,41 @@ pub fn handle_catalog_activate_all(
     cors_origin: Header,
     json_header: Header,
 ) {
-    let packs_dir = LibraryStorageManager::get_packs_dir();
-    let norm_packs = crate::server::state::normalize_font_path_key(&packs_dir.to_string_lossy())
-        .trim_end_matches('\\')
-        .to_string();
-    let prefix = format!("{}\\", norm_packs);
+    let (activator, targets) = {
+        let st = state.read().unwrap();
+        (
+            Arc::clone(&st.activator),
+            collect_cloud_pack_font_targets(&st, true),
+        )
+    };
 
-    let mut st = state.write().unwrap();
-    let mut target_indices = Vec::new();
+    let total_pack_fonts = targets.len();
     let mut already_active_count = 0usize;
-
-    for (idx, f) in st.fonts.iter().enumerate() {
-        let f_norm = crate::server::state::normalize_font_path_key(&f.path);
-        let in_packs = f_norm == norm_packs || f_norm.starts_with(&prefix);
-        let is_cloud_bucket = crate::server::state::classify_font_bucket(f) == "cloud";
-        if in_packs || is_cloud_bucket {
-            if f.is_active {
-                already_active_count += 1;
-            } else {
-                target_indices.push(idx);
-            }
-        }
-    }
-
-    let total_pack_fonts = already_active_count + target_indices.len();
     let mut activated_count = 0usize;
-    let mut newly_active_ids = Vec::new();
+    let mut newly_active_ids = std::collections::HashSet::new();
 
-    for idx in target_indices {
-        let path = st.fonts[idx].path.clone();
-        let id = st.fonts[idx].id;
-        if st.activator.activate_ram(&path).is_ok() {
-            newly_active_ids.push(id);
-            st.fonts[idx].is_active = true;
+    for (id, path, _display, _raw, is_active) in targets {
+        if is_active {
+            already_active_count += 1;
+            continue;
+        }
+        if activator.activate_ram(&path).is_ok() {
+            newly_active_ids.insert(id);
             activated_count += 1;
         }
     }
-    for id in newly_active_ids {
-        st.active_font_ids.insert(id);
+
+    if !newly_active_ids.is_empty() {
+        let mut st = state.write().unwrap();
+        for &id in &newly_active_ids {
+            st.active_font_ids.insert(id);
+        }
+        for f in &mut st.fonts {
+            if newly_active_ids.contains(&f.id) {
+                f.is_active = true;
+            }
+        }
+        st.save_active_fonts();
     }
 
     respond_json(
@@ -2256,6 +2296,157 @@ pub fn handle_catalog_activate_all(
             "success": true,
             "activatedCount": activated_count,
             "alreadyActiveCount": already_active_count,
+            "totalPackFonts": total_pack_fonts
+        }),
+        cors_origin,
+        json_header,
+    );
+}
+
+/// POST /api/catalog/install-all: permanently installs all downloaded Cloud Pack fonts on the system.
+pub fn handle_catalog_install_all(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let (activator, targets) = {
+        let st = state.read().unwrap();
+        (
+            Arc::clone(&st.activator),
+            collect_cloud_pack_font_targets(&st, true),
+        )
+    };
+
+    let total_pack_fonts = targets.len();
+    let mut installed_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut newly_active_ids = std::collections::HashSet::new();
+
+    for (id, path, display_name, _raw_name, _is_active) in targets {
+        if activator.install_permanent(&path, &display_name).is_ok() {
+            newly_active_ids.insert(id);
+            installed_count += 1;
+        } else {
+            failed_count += 1;
+        }
+    }
+
+    if !newly_active_ids.is_empty() {
+        let mut st = state.write().unwrap();
+        for &id in &newly_active_ids {
+            st.active_font_ids.insert(id);
+        }
+        for f in &mut st.fonts {
+            if newly_active_ids.contains(&f.id) {
+                f.is_active = true;
+            }
+        }
+        st.save_active_fonts();
+    }
+
+    respond_json(
+        req,
+        200,
+        serde_json::json!({
+            "success": true,
+            "installedCount": installed_count,
+            "failedCount": failed_count,
+            "totalPackFonts": total_pack_fonts
+        }),
+        cors_origin,
+        json_header,
+    );
+}
+
+/// POST /api/catalog/uninstall-all: permanently uninstalls all Cloud Pack catalog fonts
+/// from the OS (Windows Fonts / Registry / user fonts folder) without touching system fonts
+/// or deleting the downloaded pack archives inside Fontivo's library.
+pub fn handle_catalog_uninstall_all(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let (activator, targets) = {
+        let st = state.read().unwrap();
+        (
+            Arc::clone(&st.activator),
+            collect_cloud_pack_font_targets(&st, false),
+        )
+    };
+
+    let total_pack_fonts = targets.len();
+    let mut uninstalled_count = 0usize;
+    let mut not_installed_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut deactivated_ids = std::collections::HashSet::new();
+
+    for (id, path, display_name, raw_name, _is_active) in targets {
+        let file_name = Path::new(&path)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .map(|s| s.to_string());
+
+        let mut removed_any = false;
+        let mut had_error = false;
+
+        match activator.uninstall_permanent_with_file(&display_name, file_name.as_deref()) {
+            Ok(removed) => {
+                if removed {
+                    removed_any = true;
+                }
+            }
+            Err(_) => {
+                had_error = true;
+            }
+        }
+
+        if raw_name != display_name {
+            if let Ok(removed) =
+                activator.uninstall_permanent_with_file(&raw_name, file_name.as_deref())
+            {
+                if removed {
+                    removed_any = true;
+                    had_error = false;
+                }
+            }
+        }
+
+        // Also deactivate from RAM if the source pack font was transiently active
+        let _ = activator.deactivate_ram(&path);
+        deactivated_ids.insert(id);
+
+        if removed_any {
+            uninstalled_count += 1;
+        } else if had_error {
+            failed_count += 1;
+        } else {
+            not_installed_count += 1;
+        }
+    }
+
+    if !deactivated_ids.is_empty() {
+        let mut st = state.write().unwrap();
+        for &id in &deactivated_ids {
+            st.active_font_ids.remove(&id);
+        }
+        for f in &mut st.fonts {
+            if deactivated_ids.contains(&f.id) {
+                f.is_active = false;
+            }
+        }
+        st.save_active_fonts();
+    }
+
+    respond_json(
+        req,
+        200,
+        serde_json::json!({
+            "success": true,
+            "uninstalledCount": uninstalled_count,
+            "notInstalledCount": not_installed_count,
+            "failedCount": failed_count,
             "totalPackFonts": total_pack_fonts
         }),
         cors_origin,

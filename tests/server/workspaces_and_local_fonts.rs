@@ -352,12 +352,9 @@ fn test_workspace_open_file_security_and_delete_folder_protections() {
     fs::write(&retina_file, b"\x89PNG\r\n\x1a\n").unwrap();
 
     // Valid open-file path resolution check (without popping GUI explorer window during tests)
-    let resolved = resolve_workspace_file_path(
-        &temp_data,
-        ws_id,
-        "Designs/Facebook & Meta/post.png",
-    )
-    .expect("Valid workspace file path must resolve");
+    let resolved =
+        resolve_workspace_file_path(&temp_data, ws_id, "Designs/Facebook & Meta/post.png")
+            .expect("Valid workspace file path must resolve");
     assert_eq!(resolved.1, "Designs/Facebook & Meta/post.png");
     assert!(resolved.2.is_file());
 
@@ -451,12 +448,18 @@ fn test_workspace_open_file_security_and_delete_folder_protections() {
         .expect("Updating workspace with pinnedAssets should succeed");
 
     // Nonexistent workspace ID must return 404 without creating orphan dirs
-    let missing_ws_open = ureq::post(&format!("{}/api/workspaces/nonexistent-ws-404/open-file", base))
-        .set("Content-Type", "application/json")
-        .send_string(&serde_json::json!({ "path": "Designs/post.png" }).to_string());
+    let missing_ws_open = ureq::post(&format!(
+        "{}/api/workspaces/nonexistent-ws-404/open-file",
+        base
+    ))
+    .set("Content-Type", "application/json")
+    .send_string(&serde_json::json!({ "path": "Designs/post.png" }).to_string());
     match missing_ws_open {
         Err(ureq::Error::Status(code, _)) => assert_eq!(code, 404),
-        other => panic!("Expected HTTP 404 for nonexistent workspace open-file, got {:?}", other),
+        other => panic!(
+            "Expected HTTP 404 for nonexistent workspace open-file, got {:?}",
+            other
+        ),
     }
     let missing_ws_del = ureq::delete(&format!(
         "{}/api/workspaces/nonexistent-ws-404/folders?path=Designs%2FSub",
@@ -465,7 +468,10 @@ fn test_workspace_open_file_security_and_delete_folder_protections() {
     .call();
     match missing_ws_del {
         Err(ureq::Error::Status(code, _)) => assert_eq!(code, 404),
-        other => panic!("Expected HTTP 404 for nonexistent workspace folder delete, got {:?}", other),
+        other => panic!(
+            "Expected HTTP 404 for nonexistent workspace folder delete, got {:?}",
+            other
+        ),
     }
 
     // Valid nested subfolder deletion removes folder + files and updates ws.folders & pinnedAssets
@@ -769,7 +775,9 @@ fn test_delete_font_folder_endpoint_protections_and_targeted_cleanup() {
     rec_a.is_active = true;
     state.active_font_ids.insert(101);
     state.favorite_font_ids.insert(101);
-    state.collections.insert("FolderA".to_string(), vec![101, 102]);
+    state
+        .collections
+        .insert("FolderA".to_string(), vec![101, 102]);
 
     state.fonts = vec![
         make_font_record(
@@ -896,7 +904,9 @@ fn test_delete_font_folder_endpoint_protections_and_targeted_cleanup() {
     let del_pack_resp = resp_json(
         ureq::post(&format!("{}/api/fonts/delete-folder", base))
             .set("Content-Type", "application/json")
-            .send_string(&serde_json::json!({ "folderPath": "Packs/pack-essential-001" }).to_string())
+            .send_string(
+                &serde_json::json!({ "folderPath": "Packs/pack-essential-001" }).to_string(),
+            )
             .expect("POST /api/fonts/delete-folder on relative Packs subfolder should succeed"),
     );
     assert_eq!(del_pack_resp["success"], true);

@@ -871,7 +871,10 @@ fn test_http_api_security_headers_collections_and_endpoints() {
         .expect("POST /api/workspaces should succeed");
     let created_ws = resp_json(create_ws_resp);
     assert_eq!(created_ws["success"], true);
-    assert_eq!(created_ws["projectFonts"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(
+        created_ws["projectFonts"].as_array().map(|a| a.len()),
+        Some(1)
+    );
 
     // Update palette via /api/workspaces/save-palette
     let pal_resp = ureq::post(&format!("{}/api/workspaces/save-palette", base))
@@ -890,12 +893,15 @@ fn test_http_api_security_headers_collections_and_endpoints() {
     let pal_json = resp_json(pal_resp);
     assert_eq!(pal_json["success"], true);
     assert_eq!(pal_json["paletteCount"], 2);
-    assert!(custom_ws_root.join("Palettes").join("palette.ase").is_file());
+    assert!(custom_ws_root
+        .join("Palettes")
+        .join("palette.ase")
+        .is_file());
 
     // Upload a real PNG design into Designs/Campaigns
     let png_bytes = vec![
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
     ];
     let up_resp = ureq::post(&format!(
         "{}/api/workspaces/{}/upload-design?fileName=hero.png&subfolder=Designs%2FCampaigns",
@@ -905,7 +911,10 @@ fn test_http_api_security_headers_collections_and_endpoints() {
     .expect("upload-design should succeed");
     let up_json = resp_json(up_resp);
     assert_eq!(up_json["success"], true);
-    assert_eq!(up_json["design"]["relativePath"], "Designs/Campaigns/hero.png");
+    assert_eq!(
+        up_json["design"]["relativePath"],
+        "Designs/Campaigns/hero.png"
+    );
 
     // Scan workspace folder & verify uploaded PNG appears with previewUrl
     let scan_ws_resp = ureq::post(&format!("{}/api/workspaces/scan-folder", base))
@@ -950,7 +959,9 @@ fn test_http_api_security_headers_collections_and_endpoints() {
         .expect("DELETE /api/workspaces/:id should succeed");
     let del_ws_json = resp_json(del_ws_resp);
     assert_eq!(del_ws_json["success"], true);
-    assert!(ureq::get(&format!("{}/api/workspaces/{}", base, ws_id)).call().is_err());
+    assert!(ureq::get(&format!("{}/api/workspaces/{}", base, ws_id))
+        .call()
+        .is_err());
 
     // 12. POST /api/fonts/delete
     let total_before = {

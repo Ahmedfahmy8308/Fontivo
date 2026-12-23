@@ -362,18 +362,24 @@ impl FontActivator {
         ))
     }
 
-    /// Permanent Font Uninstallation with:
-    /// - Precise Fontivo ownership targeting (avoids deleting unrelated user fonts)
-    /// - Complete removal from OS registry & user fonts directory
-    /// - System broadcast notification
-    pub fn uninstall_permanent(&self, font_name: &str) -> Result<String, FontLifecycleError> {
+    /// Permanent Font Uninstallation with optional fallback filename (so uninstall works
+    /// reliably across application restarts even when the in-memory manifest is empty).
+    /// Returns `Ok(true)` if a registry entry or installed user font file was removed.
+    pub fn uninstall_permanent_with_file(
+        &self,
+        font_name: &str,
+        fallback_file_name: Option<&str>,
+    ) -> Result<bool, FontLifecycleError> {
         let file_name = {
             let manifest = self.permanent_manifest.lock().unwrap();
-            manifest.get(font_name).and_then(|p| {
-                p.file_name()
-                    .and_then(|f| f.to_str())
-                    .map(|s| s.to_string())
-            })
+            manifest
+                .get(font_name)
+                .and_then(|p| {
+                    p.file_name()
+                        .and_then(|f| f.to_str())
+                        .map(|s| s.to_string())
+                })
+                .or_else(|| fallback_file_name.map(|s| s.to_string()))
         };
 
         let removed = self
@@ -385,6 +391,16 @@ impl FontActivator {
             let mut manifest = self.permanent_manifest.lock().unwrap();
             manifest.remove(font_name);
         }
+
+        Ok(removed)
+    }
+
+    /// Permanent Font Uninstallation with:
+    /// - Precise Fontivo ownership targeting (avoids deleting unrelated user fonts)
+    /// - Complete removal from OS registry & user fonts directory
+    /// - System broadcast notification
+    pub fn uninstall_permanent(&self, font_name: &str) -> Result<String, FontLifecycleError> {
+        let removed = self.uninstall_permanent_with_file(font_name, None)?;
 
         if removed {
             Ok(format!(

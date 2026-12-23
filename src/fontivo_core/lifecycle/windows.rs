@@ -234,14 +234,19 @@ impl FontLifecycleBackend for WindowsBackend {
             .ok_or_else(|| FontLifecycleError::IoError("Invalid source filename".into()))?;
         let dest_file = dest_dir.join(file_name);
 
-        // Copy file to Windows user fonts directory
+        // Copy file to Windows user fonts directory (skip redundant overwrite when identical size)
         if src != dest_file {
-            fs::copy(src, &dest_file).map_err(|e| {
-                FontLifecycleError::IoError(format!(
-                    "Failed to copy font file to user directory: {}",
-                    e
-                ))
-            })?;
+            let already_copied = dest_file.exists()
+                && fs::metadata(&dest_file).ok().map(|m| m.len())
+                    == fs::metadata(src).ok().map(|m| m.len());
+            if !already_copied {
+                fs::copy(src, &dest_file).map_err(|e| {
+                    FontLifecycleError::IoError(format!(
+                        "Failed to copy font file to user directory: {}",
+                        e
+                    ))
+                })?;
+            }
         }
 
         #[cfg(windows)]
@@ -311,6 +316,21 @@ impl FontLifecycleBackend for WindowsBackend {
         #[allow(unused_variables)] font_name: &str,
         #[allow(unused_variables)] file_name: Option<&str>,
     ) -> Result<bool, FontLifecycleError> {
+        // Guard against removing protected Windows system fonts
+        if crate::engine::health::SystemHealthChecker::is_protected_system_font(
+            font_name,
+            font_name,
+            file_name.unwrap_or(""),
+        ) {
+            return Err(FontLifecycleError::UnsupportedFormat {
+                format: "SYSTEM_FONT_COLLISION".into(),
+                reason: format!(
+                    "Refused permanent uninstallation of '{}' because it is a protected Windows system font",
+                    font_name
+                ),
+            });
+        }
+
         #[allow(unused_mut)]
         let mut any_removed = false;
 
@@ -362,19 +382,45 @@ impl FontLifecycleBackend for WindowsBackend {
     fn broadcast_change(&self) {
         #[cfg(windows)]
         {
-            std::thread::spawn(|| unsafe {
-                let _ = PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
-                let mut result: usize = 0;
-                let _ = SendMessageTimeoutW(
-                    HWND_BROADCAST,
-                    WM_FONTCHANGE,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    500,
-                    Some(&mut result),
-                );
-            });
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            static BROADCAST_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+            static BROADCAST_PENDING: AtomicBool = AtomicBool::new(false);
+
+            BROADCAST_PENDING.store(true, Ordering::SeqCst);
+            if BROADCAST_IN_FLIGHT
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                std::thread::spawn(|| loop {
+                    BROADCAST_PENDING.store(false, Ordering::SeqCst);
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
+                        let mut result: usize = 0;
+                        let _ = SendMessageTimeoutW(
+                            HWND_BROADCAST,
+                            WM_FONTCHANGE,
+                            WPARAM(0),
+                            LPARAM(0),
+                            SMTO_ABORTIFHUNG,
+                            500,
+                            Some(&mut result),
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if !BROADCAST_PENDING.load(Ordering::SeqCst) {
+                        BROADCAST_IN_FLIGHT.store(false, Ordering::SeqCst);
+                        if !BROADCAST_PENDING.load(Ordering::SeqCst)
+                            || BROADCAST_IN_FLIGHT
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
         }
     }
 }
