@@ -579,11 +579,17 @@ pub fn ingest_font_folder_into_library_with_name(
         .unwrap_or("Imported Folder")
         .to_string();
 
-    let safe_folder_seg = match custom_folder_name.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    let safe_folder_seg = match custom_folder_name
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         Some(custom) => sanitize_storage_segment(custom, "Imported"),
         None => sanitize_storage_segment(&default_folder_name, "Imported"),
     };
-    let folder_name = match custom_folder_name.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    let folder_name = match custom_folder_name
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         Some(_) => safe_folder_seg.clone(),
         None => default_folder_name,
     };
@@ -2196,6 +2202,67 @@ pub fn handle_catalog_download_all(
     respond_json(req, 200, res_obj, cors_origin, json_header);
 }
 
+/// POST /api/catalog/activate-all: activates all downloaded Cloud Pack fonts in RAM in one batch.
+pub fn handle_catalog_activate_all(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let packs_dir = LibraryStorageManager::get_packs_dir();
+    let norm_packs = crate::server::state::normalize_font_path_key(&packs_dir.to_string_lossy())
+        .trim_end_matches('\\')
+        .to_string();
+    let prefix = format!("{}\\", norm_packs);
+
+    let mut st = state.write().unwrap();
+    let mut target_indices = Vec::new();
+    let mut already_active_count = 0usize;
+
+    for (idx, f) in st.fonts.iter().enumerate() {
+        let f_norm = crate::server::state::normalize_font_path_key(&f.path);
+        let in_packs = f_norm == norm_packs || f_norm.starts_with(&prefix);
+        let is_cloud_bucket = crate::server::state::classify_font_bucket(f) == "cloud";
+        if in_packs || is_cloud_bucket {
+            if f.is_active {
+                already_active_count += 1;
+            } else {
+                target_indices.push(idx);
+            }
+        }
+    }
+
+    let total_pack_fonts = already_active_count + target_indices.len();
+    let mut activated_count = 0usize;
+    let mut newly_active_ids = Vec::new();
+
+    for idx in target_indices {
+        let path = st.fonts[idx].path.clone();
+        let id = st.fonts[idx].id;
+        if st.activator.activate_ram(&path).is_ok() {
+            newly_active_ids.push(id);
+            st.fonts[idx].is_active = true;
+            activated_count += 1;
+        }
+    }
+    for id in newly_active_ids {
+        st.active_font_ids.insert(id);
+    }
+
+    respond_json(
+        req,
+        200,
+        serde_json::json!({
+            "success": true,
+            "activatedCount": activated_count,
+            "alreadyActiveCount": already_active_count,
+            "totalPackFonts": total_pack_fonts
+        }),
+        cors_origin,
+        json_header,
+    );
+}
+
 pub fn handle_library_config_get(req: Request, cors_origin: Header, json_header: Header) {
     let config = LibraryStorageManager::get_config();
     let used_space = LibraryStorageManager::calculate_used_space();
@@ -2309,7 +2376,11 @@ pub fn handle_open_downloads_folder(mut req: Request, cors_origin: Header, json_
     let body = read_body(&mut req);
     let scope = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
-        .and_then(|v| v.get("scope").and_then(|s| s.as_str()).map(|s| s.to_ascii_lowercase()))
+        .and_then(|v| {
+            v.get("scope")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
         .unwrap_or_else(|| "downloads".to_string());
 
     let data_dir = crate::engine::lifecycle::get_app_data_dir();
@@ -2322,7 +2393,9 @@ pub fn handle_open_downloads_folder(mut req: Request, cors_origin: Header, json_
         "backups" => data_dir.join("Backups"),
         "workspaces" => data_dir.join("Workspaces"),
         "root" | "appdata" | "local" => data_dir,
-        "roaming" => crate::engine::lifecycle::get_legacy_roaming_app_data_dir().unwrap_or(data_dir),
+        "roaming" => {
+            crate::engine::lifecycle::get_legacy_roaming_app_data_dir().unwrap_or(data_dir)
+        }
         _ => LibraryStorageManager::get_downloads_dir(),
     };
     let _ = fs::create_dir_all(&target_dir);
@@ -2341,7 +2414,9 @@ pub fn handle_open_downloads_folder(mut req: Request, cors_origin: Header, json_
 
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(&target_dir).spawn();
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&target_dir)
+            .spawn();
     }
 
     respond_json(
@@ -3225,8 +3300,8 @@ pub fn handle_export_font_folder(
     let mut cursor = Cursor::new(Vec::<u8>::new());
     {
         let mut zip_writer = zip::ZipWriter::new(&mut cursor);
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         for fp in &font_files {
             if let Ok(rel) = fp.strip_prefix(&canon_target) {

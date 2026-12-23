@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.9] - 2026-12-23
+
+### Added & Fixed
+- **Adobe Creative Cloud Bridge Improvements (PR #2 by @MohamedElashwah)**:
+  - **Windows Recent Document Resolution (`adobe_listener.rs`)**: Added `resolve_from_windows_recent()` to resolve open Adobe documents from `%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk` via `WScript.Shell` when files reside in custom work folders or secondary drives, plus a 15-second miss cooldown and `is_file()` cache invalidation.
+  - **Font Width Parity (`routes/adobe.rs`)**: Enforced token-boundary width class matching (`Compressed`, `Condensed`/`Narrow`, `Normal`, `Expanded`/`Wide`) in `matches_design_font()` so `MyriadPro-Cond` never falsely satisfies `MyriadPro-Regular`.
+  - **Updated Adobe Bridge Docs (`docs/adobe-integration.md`)**: Aligned port `27715` protocol docs with the embedded HTTP/1.1 + JSON-RPC 2.0 server.
+- **One-Click Activate All Cloud Packs (`CloudPacksView` + `POST /api/catalog/activate-all`)**: Added a dedicated **"تفعيل جميع الحزم بالرام" / "Activate All in RAM"** button in the Cloud Font Packs Hub header to activate all downloaded Cloud Pack fonts in memory with a single click.
+
+---
+
 ## [1.1.8] - 2026-11-27
 
 ### Added & Improved

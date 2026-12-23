@@ -955,30 +955,29 @@ impl AdobeListener {
 
                 for (doc_id, (app_name, window_title, doc_name)) in sorted_session {
                     let key = doc_name.to_ascii_lowercase();
-                    let resolved_path: Option<PathBuf> = if let Some(cached_path) =
-                        path_cache.get(&key).cloned()
-                    {
-                        if cached_path.is_file() {
-                            Some(cached_path)
-                        } else {
-                            path_cache.remove(&key);
+                    let resolved_path: Option<PathBuf> =
+                        if let Some(cached_path) = path_cache.get(&key).cloned() {
+                            if cached_path.is_file() {
+                                Some(cached_path)
+                            } else {
+                                path_cache.remove(&key);
+                                None
+                            }
+                        } else if miss_retry_after
+                            .get(&key)
+                            .is_some_and(|retry_at| Instant::now() < *retry_at)
+                        {
                             None
-                        }
-                    } else if miss_retry_after
-                        .get(&key)
-                        .is_some_and(|retry_at| Instant::now() < *retry_at)
-                    {
-                        None
-                    } else if let Some(found) =
-                        Self::resolve_adobe_document_path(&doc_name, &search_roots)
-                    {
-                        miss_retry_after.remove(&key);
-                        path_cache.insert(key, found.clone());
-                        Some(found)
-                    } else {
-                        miss_retry_after.insert(key, Instant::now() + miss_cooldown);
-                        None
-                    };
+                        } else if let Some(found) =
+                            Self::resolve_adobe_document_path(&doc_name, &search_roots)
+                        {
+                            miss_retry_after.remove(&key);
+                            path_cache.insert(key, found.clone());
+                            Some(found)
+                        } else {
+                            miss_retry_after.insert(key, Instant::now() + miss_cooldown);
+                            None
+                        };
 
                     let mtime_sec = resolved_path
                         .as_ref()
