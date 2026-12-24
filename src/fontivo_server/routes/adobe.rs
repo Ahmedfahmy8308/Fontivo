@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Request};
 
 use super::common::{decode_base64_bytes, read_body, respond_json, respond_json_str};
@@ -627,17 +626,6 @@ pub fn inspect_design_bytes_helper(
     ))
 }
 
-fn infer_adobe_app_from_filename(file_name: &str) -> &'static str {
-    let low = file_name.to_ascii_lowercase();
-    if low.ends_with(".ai") || low.ends_with(".eps") {
-        "Illustrator"
-    } else if low.ends_with(".indd") {
-        "InDesign"
-    } else {
-        "Photoshop"
-    }
-}
-
 pub fn handle_inspect_design(
     mut req: Request,
     state: &Arc<RwLock<AppState>>,
@@ -701,38 +689,9 @@ pub fn handle_inspect_design(
             (inspection, raw_names, resolved_fonts, counts)
         };
 
-        // Register manually scanned file so 1-click activation works seamlessly
+        // Cache extracted font names for direct manual activation without polluting live open Adobe documents
         let doc_id = format!("manual::{}", inspection.file_name.to_ascii_lowercase());
         register_document_extracted_fonts(&doc_id, raw_names);
-
-        if let Ok(mut st) = state.write() {
-            let now_sec = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let app_name = infer_adobe_app_from_filename(&inspection.file_name).to_string();
-            let pending = PendingAdobeDocument {
-                id: doc_id.clone(),
-                app_name,
-                window_title: inspection.file_name.clone(),
-                document_name: inspection.file_name.clone(),
-                file_path: Some(inspection.file_path.clone()),
-                detected_at: now_sec,
-                matched_fonts: inspection.available_fonts.clone(),
-                missing_fonts: inspection.missing_fonts.clone(),
-                matched_font_ids: inspection.available_ids.clone(),
-                already_active_count: inspection.already_active_count,
-                total_fonts: inspection.total_fonts,
-                dismissed: false,
-                activated: false,
-            };
-            st.dismissed_adobe_doc_ids.remove(&doc_id);
-            if let Some(existing) = st.pending_adobe_docs.iter_mut().find(|d| d.id == doc_id) {
-                *existing = pending;
-            } else {
-                st.pending_adobe_docs.push(pending);
-            }
-        }
 
         let mut val = serde_json::to_value(&inspection).unwrap_or_default();
         if let Some(obj) = val.as_object_mut() {
@@ -1024,7 +983,7 @@ pub fn handle_pending_activations(
         let filtered_docs: Vec<PendingAdobeDocument> = st
             .pending_adobe_docs
             .iter()
-            .filter(|d| include_dismissed || !d.dismissed)
+            .filter(|d| !d.id.starts_with("manual::") && (include_dismissed || !d.dismissed))
             .cloned()
             .collect();
 
@@ -1106,7 +1065,7 @@ pub fn handle_adobe_status(
         let pending = st
             .pending_adobe_docs
             .iter()
-            .filter(|d| !d.dismissed)
+            .filter(|d| !d.id.starts_with("manual::") && !d.dismissed)
             .count();
         (
             st.running_adobe_apps.clone(),
@@ -1314,6 +1273,47 @@ pub fn handle_activate_document(
             }
 
             Some((doc.id.clone(), local_ids, google_requests))
+        } else if let Some((cached_id, raw_names)) = payload.document_id.as_ref().and_then(|id| {
+            DOC_EXTRACTED_FONTS
+                .get()
+                .and_then(|m| m.read().ok())
+                .and_then(|g| g.get(id).cloned())
+                .filter(|v| !v.is_empty())
+                .map(|v| (id.clone(), v))
+        }) {
+            let (resolved_fonts, _) = resolve_fonts_four_tier(&raw_names, &st, &google_map);
+            let mut local_ids = Vec::new();
+            let mut google_requests: Vec<(String, String)> = Vec::new();
+            for rf in resolved_fonts {
+                if let Some(ref single) = target_single_font {
+                    let matches_single = rf.name.eq_ignore_ascii_case(single)
+                        || rf
+                            .google_family
+                            .as_deref()
+                            .map(|g| g.eq_ignore_ascii_case(single))
+                            .unwrap_or(false);
+                    if !matches_single {
+                        continue;
+                    }
+                }
+                if rf.status == "local" && !rf.active {
+                    if let Some(fid) = rf.font_id {
+                        if !local_ids.contains(&fid) {
+                            local_ids.push(fid);
+                        }
+                    }
+                } else if rf.status == "google" {
+                    if let Some(gf) = rf.google_family {
+                        if !google_requests
+                            .iter()
+                            .any(|(rn, _)| rn.eq_ignore_ascii_case(&rf.name))
+                        {
+                            google_requests.push((rf.name.clone(), gf));
+                        }
+                    }
+                }
+            }
+            Some((cached_id, local_ids, google_requests))
         } else if let Some((fp, raw_names)) = fallback_scanned_names {
             let (resolved_fonts, _) = resolve_fonts_four_tier(&raw_names, &st, &google_map);
             let mut local_ids = Vec::new();

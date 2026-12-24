@@ -951,6 +951,22 @@ fn test_adobe_rest_api_enriched_status_pending_and_psb_inspect() {
         assert!(json["totalFonts"].as_u64().unwrap_or(0) >= 3);
     }
 
+    // 2b. Verify manual design file inspection NEVER pollutes live open Adobe documents
+    let pending_after_manual = ureq::get(&format!("{}/api/adobe/pending-activations", base))
+        .call()
+        .expect("GET /api/adobe/pending-activations failed");
+    assert_eq!(pending_after_manual.status(), 200);
+    let pending_json: serde_json::Value =
+        serde_json::from_str(&pending_after_manual.into_string().unwrap()).unwrap();
+    assert_eq!(
+        pending_json["documents"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(99),
+        0,
+        "Manual design file scans must NOT appear under Live Open Adobe Documents"
+    );
+
     // 3. Upload raw .psb bytes via POST /api/inspect-design-upload & /api/adobe/inspect
     for endpoint in ["/api/inspect-design-upload", "/api/adobe/inspect"] {
         let resp = ureq::post(&format!(

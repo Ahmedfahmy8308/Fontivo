@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.4] - 2026-12-24
+
+### Fixed
+- **Self-Updater Version Sync & Infinite Re-Update Loop (`auto_updater.rs`)**:
+  - Replaced hardcoded `AutoUpdater::CURRENT_VERSION` (`"1.2.1"`) with compile-time `env!("CARGO_PKG_VERSION")` so installed versions always match `Cargo.toml` and never falsely trigger re-downloading the already-installed release.
+  - Automatically clears stale `ready_to_install` state and removes obsolete cached installers inside `%LOCALAPPDATA%\Fontivo\Updates` when the app is already up to date.
+- **Windows Pending-Reboot Font Deletion Detection (`registry.rs`)**:
+  - Added `normalize_pending_reboot_entry()` to properly strip Windows 10/11 `PendingFileRenameOperations` prefixes such as `*1\??\`, `!\??\`, `\??\`, and `\\?\`, ensuring locked fonts already unregistered and queued for reboot deletion immediately display the amber **"Pending Reboot Delete"** badge and banner instead of appearing as active remaining fonts.
+- **Adobe Bridge Live Documents vs Manual Scans Isolation (`routes/adobe.rs`, `adobe_listener.rs`)**:
+  - Stopped adding manually inspected design files (`manual::...`) into `st.pending_adobe_docs` so **"Live Open Adobe Documents"** strictly displays only documents genuinely open in running Photoshop, Illustrator, or InDesign windows.
+  - Added a 2-second grace-period tab-close tracker in `AdobeListener::start_window_monitor` so closing a PSD tab inside Photoshop removes it automatically from Fontivo even while Photoshop remains running, while keeping manual single-font / batch activation working seamlessly.
+
+---
+
 ## [1.2.3] - 2026-12-24
 
 ### Added & Improved

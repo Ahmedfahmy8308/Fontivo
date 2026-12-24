@@ -92,7 +92,7 @@ pub type UpdateCheckResult = UpdateStatus;
 pub struct AutoUpdater;
 
 impl AutoUpdater {
-    pub const CURRENT_VERSION: &'static str = "1.2.1";
+    pub const CURRENT_VERSION: &'static str = env!("CARGO_PKG_VERSION");
     pub const DEFAULT_MANIFEST_URL: &'static str =
         "https://api.github.com/repos/Ahmedfahmy8308/Fontivo/releases/latest";
     pub const DEFAULT_FALLBACK_MANIFEST_URL: &'static str =
@@ -585,7 +585,16 @@ impl AutoUpdater {
                 Ok(current_state)
             }
         } else {
-            if current_state.status != "ready_to_install" {
+            let stale_ready = current_state.status == "ready_to_install"
+                && Self::compare_versions(&current_state.latest_version, Self::CURRENT_VERSION)
+                    <= 0;
+            if discovered.status != "error" && !Self::is_test_mode() {
+                let stale_installer = Self::get_updates_dir().join(Self::expected_release_asset_name());
+                if stale_installer.is_file() {
+                    let _ = fs::remove_file(&stale_installer);
+                }
+            }
+            if current_state.status != "ready_to_install" || stale_ready {
                 *UPDATER_STATE.write().unwrap() = discovered.clone();
                 Ok(discovered)
             } else {
@@ -831,5 +840,26 @@ impl AutoUpdater {
             .unwrap_or_default();
         let secs = dur.as_secs();
         format!("{}Z", secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AutoUpdater;
+
+    #[test]
+    fn test_current_version_matches_cargo_pkg_version_and_prevents_self_update_loop() {
+        assert_eq!(AutoUpdater::CURRENT_VERSION, env!("CARGO_PKG_VERSION"));
+        let manifest = serde_json::json!({
+            "tag_name": format!("v{}", AutoUpdater::CURRENT_VERSION),
+            "body": "Current release",
+            "assets": []
+        })
+        .to_string();
+        let parsed = AutoUpdater::parse_release_payload(&manifest).expect("parse same-version tag");
+        assert_eq!(parsed.current_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(parsed.latest_version, env!("CARGO_PKG_VERSION"));
+        assert!(!parsed.has_update, "Same version must never report has_update=true");
+        assert_eq!(parsed.status, "idle");
     }
 }

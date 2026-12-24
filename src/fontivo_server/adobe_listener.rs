@@ -1387,6 +1387,7 @@ impl AdobeListener {
                 let mut miss_retry_after: HashMap<String, Instant> = HashMap::new();
                 let mut debounce_tracker = SaveDebounceTracker::new();
                 let mut session_docs: HashMap<String, (String, String, String)> = HashMap::new();
+                let mut missed_ticks: HashMap<String, u8> = HashMap::new();
                 let search_roots = Self::default_design_search_roots();
                 let miss_cooldown = Duration::from_secs(15);
 
@@ -1402,15 +1403,29 @@ impl AdobeListener {
                         running_set.contains(&app_name.to_ascii_lowercase())
                     });
 
-                    // Merge newly observed open documents into the active multi-doc session map
+                    // Track currently observed open documents and auto-prune closed tabs after 2 ticks (~2s)
+                    let mut observed_now: HashSet<String> = HashSet::with_capacity(open_docs.len());
                     for (app_name, window_title, doc_name) in open_docs {
                         let doc_id = format!(
                             "{}::{}",
                             app_name.to_ascii_lowercase(),
                             doc_name.to_ascii_lowercase()
                         );
+                        observed_now.insert(doc_id.clone());
+                        missed_ticks.remove(&doc_id);
                         session_docs.insert(doc_id, (app_name, window_title, doc_name));
                     }
+
+                    session_docs.retain(|doc_id, _| {
+                        if observed_now.contains(doc_id) {
+                            true
+                        } else {
+                            let misses = missed_ticks.entry(doc_id.clone()).or_insert(0);
+                            *misses = misses.saturating_add(1);
+                            *misses < 2
+                        }
+                    });
+                    missed_ticks.retain(|doc_id, _| session_docs.contains_key(doc_id));
 
                     let active_ids: HashSet<String> = session_docs.keys().cloned().collect();
                     debounce_tracker.retain_docs(&active_ids);
@@ -1539,15 +1554,9 @@ impl AdobeListener {
                         }
                     }
 
-                    // Brief <1ms write lock ONLY to publish updated running apps & pending list
+                    // Brief <1ms write lock ONLY to publish updated running apps & live open Adobe docs
                     if let Ok(mut st) = state.write() {
                         st.running_adobe_apps = running_apps;
-                        let manual_docs: Vec<PendingAdobeDocument> = st
-                            .pending_adobe_docs
-                            .iter()
-                            .filter(|d| d.id.starts_with("manual::"))
-                            .cloned()
-                            .collect();
 
                         for doc in &mut active_pending {
                             if st.dismissed_adobe_doc_ids.contains(&doc.id) {
@@ -1573,11 +1582,6 @@ impl AdobeListener {
                             }
                         }
 
-                        for mdoc in manual_docs {
-                            if !active_pending.iter().any(|d| d.id == mdoc.id) {
-                                active_pending.push(mdoc);
-                            }
-                        }
                         st.pending_adobe_docs = active_pending;
                     }
 

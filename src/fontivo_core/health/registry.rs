@@ -18,6 +18,29 @@ pub fn normalize_windows_path_for_compare(p: &Path) -> String {
     stripped.trim_end_matches('\\').to_ascii_lowercase()
 }
 
+/// Normalizes a single Windows `PendingFileRenameOperations` entry (which may carry NT object
+/// prefixes like `\??\`, `\\?\`, or Windows 10/11 reboot flags like `*1\??\` / `!\??\`) into a
+/// lowercase Windows path if it targets a font directory (`\fonts\`).
+pub fn normalize_pending_reboot_entry(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = if let Some(idx) = trimmed.find(r"\??\") {
+        &trimmed[idx + 4..]
+    } else if let Some(idx) = trimmed.find(r"\\?\") {
+        &trimmed[idx + 4..]
+    } else {
+        trimmed.trim_start_matches(['*', '!'])
+    };
+    let low = cleaned.replace('/', "\\").to_ascii_lowercase();
+    if low.contains("\\fonts\\") {
+        Some(low)
+    } else {
+        None
+    }
+}
+
 /// Reads Windows `PendingFileRenameOperations` to detect locked font files
 /// already queued for deletion on next OS reboot.
 pub fn get_pending_reboot_font_deletions() -> std::collections::HashSet<String> {
@@ -73,13 +96,7 @@ pub fn get_pending_reboot_font_deletions() -> std::collections::HashSet<String> 
                             .map(String::from_utf16_lossy)
                             .collect();
                         for s in strings {
-                            let trimmed = s.trim();
-                            let cleaned = trimmed
-                                .strip_prefix(r"\??\")
-                                .or_else(|| trimmed.strip_prefix(r"\\?\"))
-                                .unwrap_or(trimmed);
-                            let low = cleaned.replace('/', "\\").to_ascii_lowercase();
-                            if low.contains("\\fonts\\") {
+                            if let Some(low) = normalize_pending_reboot_entry(&s) {
                                 set.insert(low);
                             }
                         }
@@ -966,5 +983,36 @@ fn delete_matching_font_registry_values(
             let k_w: Vec<u16> = k.encode_utf16().chain(std::iter::once(0)).collect();
             let _ = RegDeleteValueW(hkey, PCWSTR(k_w.as_ptr()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_pending_reboot_entry;
+
+    #[test]
+    fn test_normalize_pending_reboot_entry_strips_windows_prefixes() {
+        assert_eq!(
+            normalize_pending_reboot_entry(r"*1\??\C:\Windows\Fonts\Inter-Bold.ttf").as_deref(),
+            Some(r"c:\windows\fonts\inter-bold.ttf")
+        );
+        assert_eq!(
+            normalize_pending_reboot_entry(r"\??\C:\Windows\Fonts\JetBrainsMono-Bold.ttf")
+                .as_deref(),
+            Some(r"c:\windows\fonts\jetbrainsmono-bold.ttf")
+        );
+        assert_eq!(
+            normalize_pending_reboot_entry(r"!\??\C:\Windows\Fonts\Sora-Bold.ttf").as_deref(),
+            Some(r"c:\windows\fonts\sora-bold.ttf")
+        );
+        assert_eq!(
+            normalize_pending_reboot_entry(r"\\?\C:\Windows\Fonts\Roboto.ttf").as_deref(),
+            Some(r"c:\windows\fonts\roboto.ttf")
+        );
+        assert_eq!(
+            normalize_pending_reboot_entry(r"\??\C:\Temp\not_a_font.tmp"),
+            None
+        );
+        assert_eq!(normalize_pending_reboot_entry(""), None);
     }
 }
