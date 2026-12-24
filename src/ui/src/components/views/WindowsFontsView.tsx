@@ -19,7 +19,17 @@ import {
   Undo2,
   History,
   Shield,
+  Palette,
+  Download,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  Zap,
 } from "lucide-react";
+import {
+  EssentialDesignerCatalogResponse,
+  EssentialDesignerCategory,
+} from "../../types/system";
 import { safeFetch, safeFetchJson } from "../../utils/safeFetch";
 import {
   BatchJobProgress,
@@ -248,10 +258,95 @@ const ESSENTIAL_CREATIVE_FONT_FAMILIES = new Set([
   "nadine",
 ]);
 
+export function normalizeEssentialDesignerCatalog(
+  raw: any,
+): EssentialDesignerCatalogResponse | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rawCats: any[] = Array.isArray(raw.categories) ? raw.categories : [];
+  const categories: EssentialDesignerCategory[] = rawCats
+    .filter((c) => c && typeof c === "object")
+    .map((c: any) => {
+      const families = Array.isArray(c.families)
+        ? c.families.map((f: any) =>
+            typeof f === "string"
+              ? { name: f, installed: false, localAvailable: false }
+              : {
+                  name: String(f?.name ?? ""),
+                  installed: Boolean(f?.installed),
+                  localAvailable: Boolean(
+                    f?.localAvailable ?? f?.local_available,
+                  ),
+                },
+          )
+        : [];
+      const familyCount = Number(
+        c.familyCount ?? c.family_count ?? families.length,
+      );
+      const installedFamiliesCount = Number(
+        c.installedFamiliesCount ??
+          c.installed_families_count ??
+          families.filter((f: any) => f.installed).length,
+      );
+      return {
+        id: String(c.id ?? ""),
+        nameEn: String(c.nameEn ?? c.name_en ?? c.id ?? ""),
+        nameAr: String(c.nameAr ?? c.name_ar ?? c.nameEn ?? c.id ?? ""),
+        descriptionEn: c.descriptionEn ?? c.description_en ?? "",
+        descriptionAr: c.descriptionAr ?? c.description_ar ?? "",
+        familyCount: Number.isFinite(familyCount) ? familyCount : families.length,
+        estimatedFonts: Number(c.estimatedFonts ?? c.estimated_fonts ?? 0),
+        installedFamiliesCount: Number.isFinite(installedFamiliesCount)
+          ? installedFamiliesCount
+          : 0,
+        installedFontsCount: Number(
+          c.installedFontsCount ?? c.installed_fonts_count ?? 0,
+        ),
+        families,
+      };
+    });
+
+  return {
+    success: raw.success !== false,
+    targetTotalFonts: Number(
+      raw.targetTotalFonts ?? raw.target_total_fonts ?? 1000,
+    ),
+    windowsCoreCount: Number(
+      raw.windowsCoreCount ?? raw.windows_core_count ?? 0,
+    ),
+    essentialInstalledCount: Number(
+      raw.essentialInstalledCount ?? raw.essential_installed_count ?? 0,
+    ),
+    essentialTargetCount: Number(
+      raw.essentialTargetCount ?? raw.essential_target_count ?? 800,
+    ),
+    localReadyCount: Number(
+      raw.localReadyCount ?? raw.local_ready_count ?? 0,
+    ),
+    totalCatalogFamilies: Number(
+      raw.totalCatalogFamilies ??
+        raw.total_catalog_families ??
+        categories.reduce((acc, c) => acc + c.familyCount, 0),
+    ),
+    categories,
+  };
+}
+
+export function buildEssentialInstallPayload(options: {
+  scope: "system" | "user";
+  categories: string[];
+}) {
+  return {
+    scope: options.scope,
+    categories: options.categories,
+    async: true,
+  };
+}
+
 export default function WindowsFontsView({
   onRefreshStats,
   t = {},
   isRtl = false,
+  initialEssentialCatalog = null,
 }: any) {
   const [fonts, setFonts] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -279,6 +374,27 @@ export default function WindowsFontsView({
   const [isElevating, setIsElevating] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 36;
+
+  // Essential Designer ~800 Fonts Profile State
+  const normalizedInitialCatalog = initialEssentialCatalog
+    ? normalizeEssentialDesignerCatalog(initialEssentialCatalog)
+    : null;
+  const [essentialCatalog, setEssentialCatalog] =
+    useState<EssentialDesignerCatalogResponse | null>(normalizedInitialCatalog);
+  const [loadingEssentialCatalog, setLoadingEssentialCatalog] = useState(false);
+  const [selectedEssentialCategories, setSelectedEssentialCategories] =
+    useState<string[]>(() =>
+      normalizedInitialCatalog
+        ? normalizedInitialCatalog.categories.map((c) => c.id)
+        : [],
+    );
+  const [expandedEssentialCategories, setExpandedEssentialCategories] =
+    useState<Record<string, boolean>>({});
+  const [essentialInstallScope, setEssentialInstallScope] = useState<
+    "system" | "user"
+  >("system");
+  const [isInstallingEssential, setIsInstallingEssential] = useState(false);
+  const [showEssentialPanel, setShowEssentialPanel] = useState(true);
 
   const isCreativeFont = (font: any) => {
     const fam = (font.family || font.name || "").toLowerCase().trim();
@@ -370,10 +486,32 @@ export default function WindowsFontsView({
     }
   };
 
+  const fetchEssentialDesigner = async () => {
+    setLoadingEssentialCatalog(true);
+    try {
+      const data = await safeFetchJson<any>("/api/system/essential-designer", {
+        timeoutMs: 8000,
+        cache: "no-store",
+      });
+      const normalized = normalizeEssentialDesignerCatalog(data);
+      if (normalized) {
+        setEssentialCatalog(normalized);
+        setSelectedEssentialCategories((prev) =>
+          prev.length > 0 ? prev : normalized.categories.map((c) => c.id),
+        );
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingEssentialCatalog(false);
+    }
+  };
+
   useEffect(() => {
     fetchAdminStatus();
     fetchInstalledFonts();
     fetchBackups();
+    fetchEssentialDesigner();
 
     let mounted = true;
     fetchBatchJobs().then((jobs) => {
@@ -381,11 +519,17 @@ export default function WindowsFontsView({
       const runningWinJob = jobs.find(
         (j) =>
           isBatchJobActive(j) &&
-          (j.kind === "restore_windows_fonts" || j.kind === "clean_user_fonts"),
+          (j.kind === "restore_windows_fonts" ||
+            j.kind === "clean_user_fonts" ||
+            j.kind.toLowerCase().includes("essential")),
       );
       if (runningWinJob) {
         setActiveBatchJob(runningWinJob);
-        setIsRestoring(true);
+        if (runningWinJob.kind.toLowerCase().includes("essential")) {
+          setIsInstallingEssential(true);
+        } else {
+          setIsRestoring(true);
+        }
       }
     });
     return () => {
@@ -407,6 +551,7 @@ export default function WindowsFontsView({
       if (!isBatchJobActive(updated)) {
         window.clearInterval(timer);
         setIsRestoring(false);
+        setIsInstallingEssential(false);
         setIsCancellingJob(false);
 
         if (updated.status === "cancelled" || updated.cancelled) {
@@ -414,9 +559,7 @@ export default function WindowsFontsView({
             type: "warning",
             text:
               updated.message ||
-              (isRtl
-                ? "تم إلغاء العملية."
-                : "Operation was cancelled."),
+              (isRtl ? "تم إلغاء العملية." : "Operation was cancelled."),
           });
         } else if (updated.status === "failed") {
           setFeedback({
@@ -425,8 +568,8 @@ export default function WindowsFontsView({
               updated.error ||
               updated.message ||
               (isRtl
-                ? "فشل تنفيذ عملية التنظيف."
-                : "Failed to execute cleanup."),
+                ? "فشل تنفيذ العملية."
+                : "Failed to execute operation."),
           });
         } else {
           const elevatedSuffix = updated.elevated
@@ -448,6 +591,7 @@ export default function WindowsFontsView({
         fetchInstalledFonts();
         fetchBackups();
         fetchAdminStatus();
+        fetchEssentialDesigner();
         if (onRefreshStats) onRefreshStats();
       }
     }, 350);
@@ -457,6 +601,103 @@ export default function WindowsFontsView({
       window.clearInterval(timer);
     };
   }, [activeBatchJob?.jobId, activeBatchJob?.status, isRtl]);
+
+  const handleToggleEssentialCategory = (categoryId: string) => {
+    setSelectedEssentialCategories((prev) =>
+      prev.includes(categoryId)
+        ? prev.filter((id) => id !== categoryId)
+        : [...prev, categoryId],
+    );
+  };
+
+  const handleToggleExpandEssentialCategory = (categoryId: string) => {
+    setExpandedEssentialCategories((prev) => ({
+      ...prev,
+      [categoryId]: !prev[categoryId],
+    }));
+  };
+
+  const handleInstallEssentialDesigner = async () => {
+    if (isInstallingEssential || isRestoring) {
+      return;
+    }
+    if (
+      essentialCategories.length > 0 &&
+      selectedEssentialCategories.length === 0
+    ) {
+      return;
+    }
+    setIsInstallingEssential(true);
+    setFeedback(null);
+
+    try {
+      const payload = buildEssentialInstallPayload({
+        scope: essentialInstallScope,
+        categories: selectedEssentialCategories,
+      });
+      const res = await safeFetch("/api/system/essential-designer/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        timeoutMs: 25000,
+      });
+
+      const data = res ? await res.json().catch(() => ({})) : {};
+      if (res && res.ok && data.success !== false && (data.job || data.jobId)) {
+        const job: BatchJobProgress = data.job ?? {
+          jobId: String(data.jobId),
+          kind: "install_essential_designer",
+          scope: essentialInstallScope,
+          status: "running",
+          phase: "scanning",
+          total: 0,
+          processed: 0,
+          succeeded: 0,
+          skipped: 0,
+          failed: 0,
+          scheduledReboot: 0,
+          percent: 0,
+          fontsPerSec: 0,
+          etaSeconds: 0,
+          elapsedSeconds: 0,
+          currentFont: "",
+          elevated: essentialInstallScope === "system",
+          cancelled: false,
+          message: isRtl
+            ? "جاري تجهيز تثبيت حزمة المصمم الأساسية..."
+            : "Preparing Essential Designer fonts installation...",
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (!isBatchJobActive(job)) {
+          setIsInstallingEssential(false);
+          setFeedback({ type: "success", text: job.message });
+          fetchInstalledFonts();
+          fetchEssentialDesigner();
+          if (onRefreshStats) onRefreshStats();
+        }
+      } else {
+        throw new Error(
+          data.error ||
+            (isRtl
+              ? "تعذر بدء تثبيت حزمة المصمم الأساسية"
+              : "Failed to start Essential Designer installation"),
+        );
+      }
+    } catch (e: any) {
+      setIsInstallingEssential(false);
+      setFeedback({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "فشل تثبيت خطوط التصميم الأساسية"
+            : "Failed to install Essential Designer fonts"),
+      });
+    }
+  };
 
   const handleCancelActiveJob = async () => {
     if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
@@ -499,6 +740,7 @@ export default function WindowsFontsView({
           setFeedback({ type: "success", text: job.message });
           fetchInstalledFonts();
           fetchBackups();
+          fetchEssentialDesigner();
           if (onRefreshStats) onRefreshStats();
         }
       } else {
@@ -567,6 +809,7 @@ export default function WindowsFontsView({
         });
         fetchInstalledFonts();
         fetchBackups();
+        fetchEssentialDesigner();
         if (onRefreshStats) onRefreshStats();
       } else {
         throw new Error(
@@ -687,6 +930,7 @@ export default function WindowsFontsView({
             elevatedSuffix,
         });
         setFonts((prev) => prev.filter((f) => f.id !== font.id));
+        fetchEssentialDesigner();
         if (onRefreshStats) onRefreshStats();
       } else {
         throw new Error(
@@ -749,8 +993,47 @@ export default function WindowsFontsView({
     (f) => Boolean(f.pendingRebootDelete),
   ).length;
 
+  const essentialCategories = essentialCatalog?.categories ?? [];
+  const essentialTargetTotal = essentialCatalog?.targetTotalFonts ?? 1000;
+  const essentialWindowsCore =
+    essentialCatalog?.windowsCoreCount ?? coreCount;
+  const essentialInstalledCount =
+    essentialCatalog?.essentialInstalledCount ?? creativeCount;
+  const essentialTargetCount = essentialCatalog?.essentialTargetCount ?? 800;
+  const essentialLocalReadyCount = essentialCatalog?.localReadyCount ?? 0;
+  const workstationCurrentCount =
+    essentialWindowsCore + essentialInstalledCount;
+  const workstationProgressPct = Math.min(
+    100,
+    Math.round(
+      (workstationCurrentCount / Math.max(1, essentialTargetTotal)) * 100,
+    ),
+  );
+  const coreSegmentPct = Math.min(
+    100,
+    Math.round(
+      (essentialWindowsCore / Math.max(1, essentialTargetTotal)) * 100,
+    ),
+  );
+  const essentialSegmentPct = Math.min(
+    100 - coreSegmentPct,
+    Math.round(
+      (essentialInstalledCount / Math.max(1, essentialTargetTotal)) * 100,
+    ),
+  );
+  const selectedEstimatedFonts = essentialCategories
+    .filter((c) => selectedEssentialCategories.includes(c.id))
+    .reduce((sum, c) => sum + (c.estimatedFonts || 0), 0);
+  const installTargetLabel =
+    selectedEstimatedFonts > 0
+      ? selectedEstimatedFonts
+      : essentialTargetCount;
+
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--color-back-main)] text-[var(--color-text-main)] select-none">
+    <div
+      className="flex-1 flex flex-col overflow-hidden bg-[var(--color-back-main)] text-[var(--color-text-main)] select-none"
+      dir={isRtl ? "rtl" : "ltr"}
+    >
       {/* 1. Header & Management Actions */}
       <div className="p-4 sm:p-6 border-b border-[var(--color-border)] bg-[var(--color-back-header)]/50 shrink-0 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -774,7 +1057,7 @@ export default function WindowsFontsView({
                   }
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>Admin Mode</span>
+                  <span>{isRtl ? "وضع المسؤول" : "Admin Mode"}</span>
                 </span>
               ) : (
                 <button
@@ -815,8 +1098,11 @@ export default function WindowsFontsView({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={fetchInstalledFonts}
-              disabled={loading || isRestoring}
+              onClick={() => {
+                fetchInstalledFonts();
+                fetchEssentialDesigner();
+              }}
+              disabled={loading || isRestoring || isInstallingEssential}
               className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
               title={isRtl ? "تحديث قائمة الخطوط" : "Refresh installed fonts"}
             >
@@ -1095,8 +1381,406 @@ export default function WindowsFontsView({
         </div>
       </div>
 
-      {/* 2. Main Fonts List */}
-      <main className="flex-1 overflow-y-auto p-6">
+      {/* 2. Main Scrollable Area: Essential Designer ~800 Panel + Installed Fonts List */}
+      <main className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+        {/* Essential Designer ~800 Fonts Profile & 1-Click Installer */}
+        <section
+          data-testid="essential-designer-panel"
+          className="max-w-7xl mx-auto rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-action)]/35 overflow-hidden shadow-xs"
+        >
+          {/* Panel Header */}
+          <div className="p-4 sm:p-5 bg-[var(--color-back-header)]/45 border-b border-[var(--color-border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[var(--color-action)]/15 border border-[var(--color-action)]/30 flex items-center justify-center text-[var(--color-action)] shrink-0">
+                <Palette className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-black text-[var(--color-text-header)]">
+                    {isRtl
+                      ? "حزمة المصمم الأساسية (~800 خط)"
+                      : "Essential Designer 800"}
+                  </h2>
+                  <span
+                    className="px-2 py-0.5 rounded-full bg-[var(--color-action)]/15 border border-[var(--color-action)]/30 text-[10px] font-mono font-bold tabular-nums text-[var(--color-action)] whitespace-nowrap"
+                  >
+                    {isRtl
+                      ? `~200 أساسي + ~${essentialTargetCount} تصميم = ~${essentialTargetTotal.toLocaleString()}`
+                      : `~200 Core + ~${essentialTargetCount} Design = ~${essentialTargetTotal.toLocaleString()}`}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--color-text-muted)] mt-1 leading-relaxed">
+                  {isRtl
+                    ? "الوصول السريع لمحطة عمل مثالية (~1,000 خط مثبت): خطوط ويندوز الأصلية + أشهر عائلات تصميم الواجهات والجرافيك والموشن والعربي والبرمجة."
+                    : "Build the ideal ~1,000-font design workstation: Windows Core OS fonts + curated lightweight UI/UX, Branding, Motion, Arabic, and Dev families."}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowEssentialPanel((prev) => !prev)}
+              className="h-8 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 self-start lg:self-center"
+            >
+              {showEssentialPanel ? (
+                <ChevronUp className="w-4 h-4 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {showEssentialPanel
+                  ? isRtl
+                    ? "إخفاء التفاصيل"
+                    : "Collapse"
+                  : isRtl
+                    ? "عرض الفئات والتثبيت"
+                    : "Expand"}
+              </span>
+            </button>
+          </div>
+
+          {showEssentialPanel && (
+            <div className="p-4 sm:p-5 space-y-4">
+              {/* Workstation ~1,000 Target Progress */}
+              <div
+                data-testid="workstation-target-progress"
+                className="p-3.5 rounded-xl bg-[var(--color-back-subtle)] border border-[var(--color-border-subtle)] space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span className="font-bold text-[var(--color-text-header)]">
+                      {isRtl
+                        ? "تقدّم محطة العمل المثالية (~1,000 خط)"
+                        : "Ideal ~1,000-Font Workstation Progress"}
+                    </span>
+                    <span className="text-[11px] text-emerald-400 font-medium">
+                      {isRtl ? "ويندوز أصلي:" : "Windows Core:"}{" "}
+                      <strong dir="ltr" className="font-mono tabular-nums">
+                        {essentialWindowsCore.toLocaleString()}
+                      </strong>
+                    </span>
+                    <span className="text-[11px] text-[var(--color-action)] font-medium">
+                      {isRtl ? "تصميم أساسي مثبت:" : "Essential Installed:"}{" "}
+                      <strong dir="ltr" className="font-mono tabular-nums">
+                        {essentialInstalledCount.toLocaleString()} /{" "}
+                        {essentialTargetCount.toLocaleString()}
+                      </strong>
+                    </span>
+                    {essentialLocalReadyCount > 0 && (
+                      <span className="text-[11px] text-sky-400 font-medium">
+                        {isRtl ? "جاهز محلياً:" : "Local Ready:"}{" "}
+                        <strong dir="ltr" className="font-mono tabular-nums">
+                          {essentialLocalReadyCount.toLocaleString()}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+
+                  <span
+                    dir="ltr"
+                    className="font-mono tabular-nums font-black text-xs text-[var(--color-text-header)]"
+                  >
+                    {`${workstationCurrentCount.toLocaleString()} / ${essentialTargetTotal.toLocaleString()} (${workstationProgressPct}%)`}
+                  </span>
+                </div>
+
+                <div className="w-full h-2.5 rounded-full bg-[var(--color-control)] overflow-hidden flex gap-0.5 p-0.5">
+                  {coreSegmentPct > 0 && (
+                    <div
+                      className="h-full rounded-full bg-emerald-400 transition-all duration-500"
+                      style={{ width: `${coreSegmentPct}%` }}
+                      title={isRtl ? "خطوط ويندوز الأصلية" : "Windows Core Fonts"}
+                    />
+                  )}
+                  {essentialSegmentPct > 0 && (
+                    <div
+                      className="h-full rounded-full bg-[var(--color-action)] transition-all duration-500"
+                      style={{ width: `${essentialSegmentPct}%` }}
+                      title={
+                        isRtl
+                          ? "خطوط التصميم الأساسية المثبتة"
+                          : "Installed Essential Designer Fonts"
+                      }
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* 5 Interactive Selectable Categories */}
+              {loadingEssentialCatalog && essentialCategories.length === 0 ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-xs text-[var(--color-text-muted)]">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[var(--color-action)]" />
+                  <span>
+                    {isRtl
+                      ? "جاري فحص كتالوج حزمة المصمم الأساسية..."
+                      : "Loading Essential Designer 800 catalog..."}
+                  </span>
+                </div>
+              ) : essentialCategories.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--color-text-muted)]">
+                      {isRtl
+                        ? `فئات التصميم الخمس (${selectedEssentialCategories.length} من ${essentialCategories.length} محددة)`
+                        : `5 Curated Design Categories (${selectedEssentialCategories.length} of ${essentialCategories.length} selected)`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedEssentialCategories(
+                            essentialCategories.map((c) => c.id),
+                          )
+                        }
+                        className="text-[11px] font-semibold text-[var(--color-action)] hover:underline cursor-pointer"
+                      >
+                        {isRtl ? "تحديد الكل" : "Select All"}
+                      </button>
+                      <span className="text-[var(--color-border)]">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEssentialCategories([])}
+                        className="text-[11px] font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] hover:underline cursor-pointer"
+                      >
+                        {isRtl ? "إلغاء التحديد" : "Clear"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {essentialCategories.map((cat) => {
+                      const isSelected = selectedEssentialCategories.includes(
+                        cat.id,
+                      );
+                      const isExpanded = Boolean(
+                        expandedEssentialCategories[cat.id],
+                      );
+                      const catPct =
+                        cat.familyCount > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (cat.installedFamiliesCount / cat.familyCount) *
+                                  100,
+                              ),
+                            )
+                          : 0;
+
+                      return (
+                        <div
+                          key={cat.id}
+                          data-testid={`essential-category-${cat.id}`}
+                          className={`p-3.5 rounded-xl border transition flex flex-col justify-between gap-2.5 min-w-0 ${
+                            isSelected
+                              ? "bg-[var(--color-action)]/6 border-[var(--color-action)]/45"
+                              : "bg-[var(--color-back-subtle)] border-[var(--color-border-subtle)] opacity-75"
+                          }`}
+                        >
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleEssentialCategory(cat.id)
+                                }
+                                aria-pressed={isSelected}
+                                className="flex items-start gap-2.5 text-start min-w-0 flex-1 cursor-pointer"
+                              >
+                                <span
+                                  className={`mt-0.5 w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition ${
+                                    isSelected
+                                      ? "bg-[var(--color-action)] border-[var(--color-action)] text-[#130C16]"
+                                      : "bg-[var(--color-control)] border-[var(--color-border)]"
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3 h-3" />}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-bold text-[var(--color-text-header)] truncate">
+                                    {isRtl ? cat.nameAr : cat.nameEn}
+                                  </div>
+                                  {(isRtl
+                                    ? cat.descriptionAr
+                                    : cat.descriptionEn) && (
+                                    <p className="text-[11px] text-[var(--color-text-muted)] line-clamp-2 mt-0.5 leading-snug">
+                                      {isRtl
+                                        ? cat.descriptionAr
+                                        : cat.descriptionEn}
+                                    </p>
+                                  )}
+                                </div>
+                              </button>
+
+                              <span
+                                dir="ltr"
+                                className="px-2 py-0.5 rounded-full bg-[var(--color-control)] border border-[var(--color-border)] text-[10px] font-mono tabular-nums font-bold text-[var(--color-text-muted)] whitespace-nowrap shrink-0"
+                              >
+                                {`~${cat.estimatedFonts}`}
+                              </span>
+                            </div>
+
+                            {/* Category progress */}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px] text-[var(--color-text-muted)] font-mono tabular-nums">
+                                <span>
+                                  {isRtl ? "مثبت:" : "Installed:"}{" "}
+                                  <bdi dir="ltr" className="text-[var(--color-text-header)] font-bold">
+                                    {cat.installedFamiliesCount} /{" "}
+                                    {cat.familyCount}
+                                  </bdi>{" "}
+                                  {isRtl ? "عائلة" : "families"}
+                                </span>
+                                <span dir="ltr">{catPct}%</span>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-[var(--color-control)] overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-400 transition-all duration-300"
+                                  style={{ width: `${catPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Expandable family preview */}
+                          {cat.families.length > 0 && (
+                            <div className="pt-1 border-t border-[var(--color-border-subtle)]/70 space-y-2">
+                              <button
+                                type="button"
+                                data-testid={`essential-category-expand-${cat.id}`}
+                                onClick={() =>
+                                  handleToggleExpandEssentialCategory(cat.id)
+                                }
+                                className="w-full flex items-center justify-between text-[11px] font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] transition cursor-pointer"
+                              >
+                                <span>
+                                  {isRtl
+                                    ? `معاينة العائلات (${cat.families.length})`
+                                    : `Preview Families (${cat.families.length})`}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                              </button>
+
+                              {isExpanded && (
+                                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pt-1">
+                                  {cat.families.map((fam) => (
+                                    <span
+                                      key={fam.name}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                                        fam.installed
+                                          ? "bg-emerald-500/12 text-emerald-300 border-emerald-500/30"
+                                          : fam.localAvailable
+                                            ? "bg-sky-500/12 text-sky-300 border-sky-500/30"
+                                            : "bg-[var(--color-control)] text-[var(--color-text-muted)] border-[var(--color-border)]"
+                                      }`}
+                                      title={
+                                        fam.installed
+                                          ? isRtl
+                                            ? "مثبت في ويندوز"
+                                            : "Installed in Windows"
+                                          : fam.localAvailable
+                                            ? isRtl
+                                              ? "جاهز محلياً في مكتبة Fontivo"
+                                              : "Ready locally in Fontivo library"
+                                            : isRtl
+                                              ? "سيتم تنزيله تلقائياً من السحابة"
+                                              : "Will download automatically"
+                                      }
+                                    >
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                          fam.installed
+                                            ? "bg-emerald-400"
+                                            : fam.localAvailable
+                                              ? "bg-sky-400"
+                                              : "bg-[var(--color-text-dim)]"
+                                        }`}
+                                      />
+                                      <span dir="ltr">{fam.name}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Scope Selector + 1-Click Installer Action Bar */}
+              <div className="pt-2 border-t border-[var(--color-border-subtle)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div
+                  data-testid="essential-install-scope-toggle"
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--color-control)] border border-[var(--color-border)] text-xs self-start"
+                >
+                  <button
+                    type="button"
+                    data-testid="essential-scope-system-btn"
+                    onClick={() => setEssentialInstallScope("system")}
+                    className={`h-8 px-3 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap ${
+                      essentialInstallScope === "system"
+                        ? "bg-[var(--color-action)] text-[#130C16] shadow-2xs"
+                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
+                    }`}
+                  >
+                    {isRtl
+                      ? "النظام بالكامل (C:\\Windows\\Fonts)"
+                      : "System-wide (C:\\Windows\\Fonts)"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="essential-scope-user-btn"
+                    onClick={() => setEssentialInstallScope("user")}
+                    className={`h-8 px-3 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap ${
+                      essentialInstallScope === "user"
+                        ? "bg-[var(--color-action)] text-[#130C16] shadow-2xs"
+                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
+                    }`}
+                  >
+                    {isRtl
+                      ? "المستخدم الحالي (بدون UAC)"
+                      : "Current User (No UAC)"}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="install-essential-designer-btn"
+                  onClick={handleInstallEssentialDesigner}
+                  disabled={
+                    isInstallingEssential ||
+                    isRestoring ||
+                    (essentialCategories.length > 0 &&
+                      selectedEssentialCategories.length === 0)
+                  }
+                  className="h-10 px-5 rounded-xl bg-[var(--color-action)] hover:bg-[var(--color-action-hover)] text-[#130C16] text-xs font-black shadow-sm inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                >
+                  {isInstallingEssential ? (
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Download className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isInstallingEssential
+                      ? isRtl
+                        ? "جاري تثبيت حزمة المصمم الأساسية..."
+                        : "Installing Essential Designer Fonts..."
+                      : isRtl
+                        ? `تثبيت خطوط التصميم الأساسية (~${installTargetLabel} خط)`
+                        : `Install Essential Designer Fonts (~${installTargetLabel})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
         {loading ? (
           <div className="h-64 flex flex-col items-center justify-center gap-2 text-xs text-[var(--color-text-muted)]">
             <RefreshCw className="w-5 h-5 animate-spin text-[var(--color-action)]" />
@@ -1140,16 +1824,18 @@ export default function WindowsFontsView({
                         {isCore ? (
                           <span className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold whitespace-nowrap shrink-0">
                             <ShieldCheck className="w-3 h-3 shrink-0" />
-                            <span>Core Protected</span>
+                            <span>{isRtl ? "نظام محمي" : "Core Protected"}</span>
                           </span>
                         ) : isCreative ? (
                           <span className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-semibold whitespace-nowrap shrink-0">
                             <Layers className="w-3 h-3 text-amber-400 shrink-0" />
-                            <span>Essential Studio</span>
+                            <span>
+                              {isRtl ? "تصميم أساسي" : "Essential Studio"}
+                            </span>
                           </span>
                         ) : (
                           <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--color-control)] text-[var(--color-text-muted)] border border-[var(--color-border)] whitespace-nowrap shrink-0">
-                            User Installed
+                            {isRtl ? "مثبت يدوياً" : "User Installed"}
                           </span>
                         )}
 
@@ -1187,9 +1873,15 @@ export default function WindowsFontsView({
                         {isCore ? (
                           <span
                             className="text-[11px] text-[var(--color-text-dim)] font-mono flex items-center gap-1 whitespace-nowrap shrink-0"
-                            title="Core Windows operating system font. Protected from deletion."
+                            title={
+                              isRtl
+                                ? "خط نظام أساسي في ويندوز محمي من الحذف."
+                                : "Core Windows operating system font. Protected from deletion."
+                            }
                           >
-                            <span>Protected OS Asset</span>
+                            <span>
+                              {isRtl ? "خط نظام محمي" : "Protected OS Asset"}
+                            </span>
                           </span>
                         ) : font.pendingRebootDelete ? (
                           <span className="text-[11px] text-amber-300 font-mono flex items-center gap-1 whitespace-nowrap shrink-0">
@@ -1241,8 +1933,12 @@ export default function WindowsFontsView({
                     {/* Bottom File Path Info */}
                     {font.path && (
                       <div className="text-[10px] font-mono text-[var(--color-text-dim)] truncate pt-1 flex items-center gap-2">
-                        <span className="opacity-60">Path:</span>
-                        <span className="truncate">{font.path}</span>
+                        <span className="opacity-60">
+                          {isRtl ? "المسار:" : "Path:"}
+                        </span>
+                        <span className="truncate" dir="ltr">
+                          {font.path}
+                        </span>
                       </div>
                     )}
                   </div>

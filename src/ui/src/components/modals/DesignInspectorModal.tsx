@@ -191,8 +191,8 @@ export default function DesignInspectorModal({
               </h2>
               <p className="text-[11px] text-[var(--color-text-muted)]">
                 {isRtl
-                  ? "استخرج جميع الخطوط المستخدمة في تصاميم PSD / AI / INDD وفعلها بضغطة زر"
-                  : "Extract fonts used in PSD / AI / INDD / PDF and activate them in one click"}
+                  ? "استخرج جميع الخطوط المستخدمة في تصاميم PSD / PSB / AI / INDD (حتى 5 GB) وفعلها بضغطة زر"
+                  : "Extract fonts used in PSD / PSB / AI / INDD / PDF (up to 5 GB) and activate them in one click"}
               </p>
             </div>
           </div>
@@ -222,7 +222,7 @@ export default function DesignInspectorModal({
               type="file"
               ref={fileInputRef}
               onChange={handleFileSelect}
-              accept=".psd,.ai,.indd,.pdf"
+              accept=".psd,.psb,.ai,.indd,.pdf,.eps,.svg"
               className="hidden"
             />
             <UploadCloud className="w-8 h-8 mx-auto text-[var(--color-action)] mb-2" />
@@ -232,7 +232,7 @@ export default function DesignInspectorModal({
                 : "Drag & drop design file here, or click to browse"}
             </p>
             <p className="text-[11px] text-[var(--color-text-muted)] mt-1">
-              Photoshop (.psd), Illustrator (.ai), InDesign (.indd), PDF
+              Photoshop (.psd, .psb), Illustrator (.ai), InDesign (.indd), PDF
             </p>
           </div>
 
@@ -299,6 +299,28 @@ export default function DesignInspectorModal({
           {/* Inspection Results */}
           {inspectResult && (
             <div className="space-y-4">
+              {(inspectResult.scanMs != null || inspectResult.scanMethod) && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  {inspectResult.scanMs != null && (
+                    <span
+                      dir="ltr"
+                      className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 font-mono font-bold tabular-nums text-emerald-400"
+                    >
+                      {`${Math.round(Number(inspectResult.scanMs))} ms`}
+                    </span>
+                  )}
+                  {inspectResult.scanMethod &&
+                    /smart|seeker|binary/i.test(
+                      String(inspectResult.scanMethod),
+                    ) && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#B7A1D9]/15 border border-[#B7A1D9]/30 font-bold text-[#B7A1D9]">
+                        {isRtl
+                          ? "القارئ الذكي (Smart Seeker)"
+                          : "Smart Binary Seeker"}
+                      </span>
+                    )}
+                </div>
+              )}
               {/* Stats Bar */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">

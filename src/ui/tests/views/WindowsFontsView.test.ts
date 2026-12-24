@@ -2,7 +2,10 @@ import { describe, it, expect } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
 import "../setup";
-import WindowsFontsView from "../../src/components/views/WindowsFontsView";
+import WindowsFontsView, {
+  normalizeEssentialDesignerCatalog,
+  buildEssentialInstallPayload,
+} from "../../src/components/views/WindowsFontsView";
 import BatchJobProgressCard from "../../src/components/common/BatchJobProgressCard";
 
 describe("WindowsFontsView Component & Logic Tests", () => {
@@ -196,5 +199,154 @@ describe("WindowsFontsView Component & Logic Tests", () => {
     expect(html).toContain("38%");
     expect(html).toContain("Cairo-Bold.ttf");
     expect(html).toContain("صلاحيات النظام (UAC)");
+  });
+
+  it("normalizes and renders Essential Designer 800 categories, ~1,000 workstation progress, and 1-click install trigger", () => {
+    const sampleCatalog = normalizeEssentialDesignerCatalog({
+      success: true,
+      targetTotalFonts: 1000,
+      windowsCoreCount: 192,
+      essentialInstalledCount: 210,
+      essentialTargetCount: 800,
+      localReadyCount: 420,
+      totalCatalogFamilies: 135,
+      categories: [
+        {
+          id: "ui_ux",
+          nameEn: "UI/UX & Frontend",
+          nameAr: "واجهات المستخدم وتطوير الويب",
+          descriptionEn: "Clean interface sans-serifs",
+          descriptionAr: "خطوط واجهات نظيفة",
+          familyCount: 30,
+          estimatedFonts: 180,
+          installedFamiliesCount: 12,
+          installedFontsCount: 64,
+          families: [
+            { name: "Inter", installed: true, localAvailable: true },
+            { name: "DM Sans", installed: false, localAvailable: true },
+          ],
+        },
+        {
+          id: "graphic_branding",
+          nameEn: "Graphic Design & Branding",
+          nameAr: "الجرافيك والهويات البصرية",
+          familyCount: 40,
+          estimatedFonts: 240,
+          installedFamiliesCount: 10,
+          installedFontsCount: 55,
+          families: [{ name: "Montserrat", installed: true, localAvailable: true }],
+        },
+        {
+          id: "motion_video",
+          nameEn: "Motion Graphics & Video",
+          nameAr: "المونتاج والموشن جرافيكس",
+          familyCount: 25,
+          estimatedFonts: 140,
+          installedFamiliesCount: 5,
+          installedFontsCount: 25,
+          families: [{ name: "Bebas Neue", installed: false, localAvailable: true }],
+        },
+        {
+          id: "arabic_essential",
+          nameEn: "Arabic Design & Typography",
+          nameAr: "الخطوط العربية الأساسية للتصميم",
+          familyCount: 30,
+          estimatedFonts: 180,
+          installedFamiliesCount: 8,
+          installedFontsCount: 48,
+          families: [{ name: "Cairo", installed: true, localAvailable: true }],
+        },
+        {
+          id: "monospace_dev",
+          nameEn: "Monospace & Tech HUD",
+          nameAr: "خطوط البرمجة والبيانات التقنية",
+          familyCount: 10,
+          estimatedFonts: 60,
+          installedFamiliesCount: 3,
+          installedFontsCount: 18,
+          families: [{ name: "JetBrains Mono", installed: true, localAvailable: true }],
+        },
+      ],
+    });
+
+    expect(sampleCatalog).not.toBeNull();
+    expect(sampleCatalog?.categories).toHaveLength(5);
+
+    const payload = buildEssentialInstallPayload({
+      scope: "system",
+      categories: ["ui_ux", "arabic_essential"],
+    });
+    expect(payload).toEqual({
+      scope: "system",
+      categories: ["ui_ux", "arabic_essential"],
+      async: true,
+    });
+
+    const htmlAr = renderToString(
+      React.createElement(WindowsFontsView, {
+        onRefreshStats: () => {},
+        t: {},
+        isRtl: true,
+        initialEssentialCatalog: sampleCatalog,
+      }),
+    );
+
+    expect(htmlAr).toContain('data-testid="essential-designer-panel"');
+    expect(htmlAr).toContain("حزمة المصمم الأساسية (~800 خط)");
+    expect(htmlAr).toContain('data-testid="essential-category-ui_ux"');
+    expect(htmlAr).toContain('data-testid="essential-category-graphic_branding"');
+    expect(htmlAr).toContain('data-testid="essential-category-motion_video"');
+    expect(htmlAr).toContain('data-testid="essential-category-arabic_essential"');
+    expect(htmlAr).toContain('data-testid="essential-category-monospace_dev"');
+    expect(htmlAr).toContain("واجهات المستخدم وتطوير الويب");
+    expect(htmlAr).toContain("الخطوط العربية الأساسية للتصميم");
+    expect(htmlAr).toContain('data-testid="install-essential-designer-btn"');
+    expect(htmlAr).toContain("تثبيت خطوط التصميم الأساسية (~800 خط)");
+    expect(htmlAr).toContain("النظام بالكامل (C:\\Windows\\Fonts)");
+
+    const htmlEn = renderToString(
+      React.createElement(WindowsFontsView, {
+        onRefreshStats: () => {},
+        t: {},
+        isRtl: false,
+        initialEssentialCatalog: sampleCatalog,
+      }),
+    );
+    expect(htmlEn).toContain("Essential Designer 800");
+    expect(htmlEn).toContain("UI/UX &amp; Frontend");
+    expect(htmlEn).toContain("Install Essential Designer Fonts (~800)");
+
+    // Verify BatchJobProgressCard supports install_essential_designer downloading phase
+    const jobHtml = renderToString(
+      React.createElement(BatchJobProgressCard, {
+        isRtl: true,
+        onCancel: () => {},
+        job: {
+          jobId: "batch-essential-1",
+          kind: "install_essential_designer",
+          scope: "system",
+          status: "running",
+          phase: "downloading",
+          total: 800,
+          processed: 200,
+          succeeded: 195,
+          skipped: 5,
+          failed: 0,
+          scheduledReboot: 0,
+          percent: 25,
+          fontsPerSec: 120,
+          etaSeconds: 5,
+          elapsedSeconds: 1.7,
+          currentFont: "IBM Plex Sans Arabic",
+          elevated: false,
+          cancelled: false,
+          message: "Downloading...",
+          startedAt: 1700000000,
+          updatedAt: 1700000002,
+        },
+      }),
+    );
+    expect(jobHtml).toContain("تثبيت حزمة المصمم الأساسية (~800 خط)");
+    expect(jobHtml).toContain("جاري تنزيل عائلات التصميم المفقودة بالتوازي...");
   });
 });

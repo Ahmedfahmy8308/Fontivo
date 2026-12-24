@@ -1154,7 +1154,7 @@ pub fn get_fontivo_backups() -> Vec<BackupFolderInfo> {
 pub fn get_fontivo_backups_in(backups_root: &Path) -> Vec<BackupFolderInfo> {
     let mut list = Vec::new();
     if backups_root.exists() {
-        if let Ok(entries) = fs::read_dir(&backups_root) {
+        if let Ok(entries) = fs::read_dir(backups_root) {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_dir() {

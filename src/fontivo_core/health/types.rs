@@ -101,6 +101,20 @@ pub struct GpuTelemetry {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct GpuTelemetryItem {
+    pub name: String,
+    pub vendor: String,
+    pub luid: String,
+    pub is_discrete: bool,
+    pub usage_percent: f64,
+    pub vram_used_mb: f64,
+    pub vram_total_mb: f64,
+    pub shared_vram_mb: f64,
+    pub telemetry_source: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ProcessTelemetryItem {
     pub pid: u32,
     pub name: String,
@@ -128,11 +142,16 @@ pub struct SystemResourcesResponse {
     pub ram: RamTelemetry,
     pub cpu: CpuTelemetry,
     pub gpu: GpuTelemetry,
+    pub gpus: Vec<GpuTelemetryItem>,
     pub top_processes: Vec<ProcessTelemetryItem>,
     pub cache_breakdown: CacheBreakdownTelemetry,
     // Flat top-level aliases for direct UI consumption (RamInspectorView, status bar, etc.)
     pub process_ram_mb: f64,
     pub ram_mb: f64,
+    pub engine_ram_mb: f64,
+    pub webview_ram_mb: f64,
+    pub sampled_at_ms: u64,
+    pub is_real_time: bool,
     pub system_used_mb: f64,
     pub system_total_mb: f64,
     pub system_available_mb: f64,

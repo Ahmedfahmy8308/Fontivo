@@ -962,10 +962,11 @@ pub fn preview_font_folder(
 
         new_count += 1;
         let fam_clean = meta.family.trim();
-        if !fam_clean.is_empty() && sample_families.len() < 16 {
-            if seen_families.insert(fam_clean.to_ascii_lowercase()) {
-                sample_families.push(fam_clean.to_string());
-            }
+        if !fam_clean.is_empty()
+            && sample_families.len() < 16
+            && seen_families.insert(fam_clean.to_ascii_lowercase())
+        {
+            sample_families.push(fam_clean.to_string());
         }
     }
     drop(st);

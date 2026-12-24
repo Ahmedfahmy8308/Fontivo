@@ -561,10 +561,10 @@ impl AppState {
                     if d_path.exists() {
                         // Already present at destination; remove redundant legacy copy
                         let _ = fs::remove_file(&s_path);
-                    } else if fs::rename(&s_path, &d_path).is_err() {
-                        if fs::copy(&s_path, &d_path).is_ok() {
-                            let _ = fs::remove_file(&s_path);
-                        }
+                    } else if fs::rename(&s_path, &d_path).is_err()
+                        && fs::copy(&s_path, &d_path).is_ok()
+                    {
+                        let _ = fs::remove_file(&s_path);
                     }
                 }
             }
@@ -696,10 +696,8 @@ impl AppState {
                     if let Ok(entries) = fs::read_dir(&roaming_dl) {
                         for entry in entries.flatten() {
                             let f = entry.path();
-                            if f.is_file() {
-                                if google_dst.join(entry.file_name()).is_file() {
-                                    let _ = fs::remove_file(&f);
-                                }
+                            if f.is_file() && google_dst.join(entry.file_name()).is_file() {
+                                let _ = fs::remove_file(&f);
                             }
                         }
                     }
@@ -718,14 +716,12 @@ impl AppState {
                 ] {
                     let src_f = roaming.join(cfg_name);
                     let dst_f = self.data_dir.join(cfg_name);
-                    if src_f.is_file() {
-                        if dst_f.exists() {
-                            let _ = fs::remove_file(&src_f);
-                        } else if fs::rename(&src_f, &dst_f).is_err() {
-                            if fs::copy(&src_f, &dst_f).is_ok() {
-                                let _ = fs::remove_file(&src_f);
-                            }
-                        }
+                    if src_f.is_file()
+                        && (dst_f.exists()
+                            || (fs::rename(&src_f, &dst_f).is_err()
+                                && fs::copy(&src_f, &dst_f).is_ok()))
+                    {
+                        let _ = fs::remove_file(&src_f);
                     }
                 }
                 for junk in ["library-config.json", "webview_data"] {
@@ -1821,6 +1817,7 @@ impl AppState {
     /// Safely renames a direct subfolder under `%LOCALAPPDATA%\Fontivo\Fonts\Imported\`,
     /// updating all indexed font paths, sub_category labels, collections, and persisting the index.
     /// Returns `(old_clean_path, new_clean_path, old_name, new_name, updated_count)`.
+    #[allow(clippy::type_complexity)]
     pub fn rename_imported_folder(
         &mut self,
         old_path: &str,
@@ -1974,7 +1971,7 @@ impl AppState {
         for f in &self.fonts {
             let fk = normalize_font_path_key(&f.path);
             let matches_old =
-                old_keys.iter().any(|k| fk == *k) || old_prefixes.iter().any(|p| fk.starts_with(p));
+                old_keys.contains(&fk) || old_prefixes.iter().any(|p| fk.starts_with(p));
             if matches_old && (self.active_font_ids.contains(&f.id) || f.is_active) {
                 let _ = self.activator.deactivate_ram(&f.path);
                 reactivate_ids.push(f.id);
@@ -2042,6 +2039,7 @@ impl AppState {
 
     /// Detects whether a candidate font already exists in the library (Local, Google, Cloud Pack, or System)
     /// by exact normalized path, SHA-256 content hash (O(1) filtered by file size), or font identity metadata.
+    #[allow(clippy::too_many_arguments)]
     pub fn find_duplicate_font(
         &self,
         candidate_path: Option<&Path>,

@@ -80,10 +80,10 @@ export const ar = {
   // Photoshop & Design Integration
   photoshopIntegration: "التكامل التلقائي مع Photoshop",
   photoshopDetected: "تم التعرف على ملف التصميم تلقائياً!",
-  dropPsdHere: "اسحب وأفلت ملف PSD / AI هنا للفحص التلقائي وتفعيل الخطوط",
+  dropPsdHere: "اسحب وأفلت ملف PSD / PSB / AI هنا للفحص التلقائي وتفعيل الخطوط",
   autoActivatedFonts: "تم تفعيل الخطوط المفقودة بالرام فوراً!",
   activateAllDesignFonts: "تفعيل كافة خطوط التصميم بالرام",
-  scanDesignFile: "فحص ملف تصميم (PSD, AI, INDD)",
+  scanDesignFile: "فحص ملف تصميم (PSD, PSB, AI, INDD)",
 
   // User Guidelines & Manual
   userGuide: "دليل الاستخدام الشامل للمصممين",

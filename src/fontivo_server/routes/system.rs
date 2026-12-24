@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tiny_http::{Header, Request};
 
@@ -47,6 +49,7 @@ pub fn handle_admin_status(req: Request, cors_origin: Header, json_header: Heade
 pub fn handle_health_check(
     req: Request,
     state: &Arc<RwLock<AppState>>,
+    query_params: &HashMap<String, String>,
     cors_origin: Header,
     json_header: Header,
 ) {
@@ -54,7 +57,11 @@ pub fn handle_health_check(
         let st = state.read().unwrap();
         st.fonts.len()
     };
-    let report = SystemHealthChecker::get_report(total);
+    let force = query_params
+        .get("force")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false);
+    let report = SystemHealthChecker::get_report_with_force(total, force);
     respond_json_str(
         req,
         200,
@@ -66,6 +73,7 @@ pub fn handle_health_check(
 
 pub fn handle_clean_registry(req: Request, cors_origin: Header, json_header: Header) {
     let cleaned = SystemHealthChecker::clean_dead_registry_fonts();
+    SystemHealthChecker::invalidate_health_report_cache();
     respond_json(
         req,
         200,
@@ -78,6 +86,7 @@ pub fn handle_clean_registry(req: Request, cors_origin: Header, json_header: Hea
 pub fn handle_rebuild_cache(req: Request, cors_origin: Header, json_header: Header) {
     match SystemHealthChecker::rebuild_font_cache() {
         Ok(msg) => {
+            SystemHealthChecker::invalidate_health_report_cache();
             respond_json(
                 req,
                 200,
@@ -200,6 +209,8 @@ fn spawn_restore_profile_job(
 
         match res {
             Ok(val) => {
+                SystemHealthChecker::invalidate_health_report_cache();
+                invalidate_storage_cache();
                 {
                     let mut st = state.write().unwrap();
                     let _ = st.refresh_system_fonts();
@@ -314,6 +325,8 @@ pub fn handle_restore_fonts_profile(
 
     match SystemHealthChecker::restore_windows_fonts_with_profile_elevated(&profile) {
         Ok(result) => {
+            SystemHealthChecker::invalidate_health_report_cache();
+            invalidate_storage_cache();
             {
                 let mut st = state.write().unwrap();
                 let _ = st.refresh_system_fonts();
@@ -376,6 +389,8 @@ pub fn handle_clean_user_fonts(
 
     match SystemHealthChecker::restore_windows_fonts_with_profile_elevated("user_fonts_only") {
         Ok(result) => {
+            SystemHealthChecker::invalidate_health_report_cache();
+            invalidate_storage_cache();
             {
                 let mut st = state.write().unwrap();
                 let _ = st.refresh_system_fonts();
@@ -420,6 +435,7 @@ pub fn handle_delete_backup(mut req: Request, cors_origin: Header, json_header: 
     match payload {
         Ok(p) => match SystemHealthChecker::delete_fontivo_backup(&p.backup_id) {
             Ok(()) => {
+                invalidate_storage_cache();
                 respond_json(
                     req,
                     200,
@@ -839,13 +855,7 @@ pub fn handle_clear_system_operations(
 
 pub fn handle_ram_status(req: Request, cors_origin: Header, json_header: Header) {
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
-    let ram = round1(SystemHealthChecker::get_current_process_ram_mb());
-    let (used_mb, total_mb, avail_mb, percent) = SystemHealthChecker::get_system_ram_detailed();
-
-    let used_mb_r = round1(used_mb);
-    let total_mb_r = round1(total_mb);
-    let avail_mb_r = round1(avail_mb);
-    let pct_r = round1(percent);
+    let snap = SystemHealthChecker::get_latest_telemetry_snapshot();
 
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -853,6 +863,10 @@ pub fn handle_ram_status(req: Request, cors_origin: Header, json_header: Header)
         success: bool,
         process_ram_mb: f64,
         ram_mb: f64,
+        engine_ram_mb: f64,
+        webview_ram_mb: f64,
+        sampled_at_ms: u64,
+        is_real_time: bool,
         system_used_mb: f64,
         system_total_mb: f64,
         system_available_mb: f64,
@@ -868,19 +882,23 @@ pub fn handle_ram_status(req: Request, cors_origin: Header, json_header: Header)
 
     let status = RamStatusResponse {
         success: true,
-        process_ram_mb: ram,
-        ram_mb: ram,
-        system_used_mb: used_mb_r,
-        system_total_mb: total_mb_r,
-        system_available_mb: avail_mb_r,
-        system_percent: pct_r,
-        system_used_gb: round1(used_mb / 1024.0),
-        system_total_gb: round1(total_mb / 1024.0),
-        system_available_gb: round1(avail_mb / 1024.0),
-        used_mb: used_mb_r,
-        total_mb: total_mb_r,
-        available_mb: avail_mb_r,
-        usage_percent: pct_r,
+        process_ram_mb: snap.process_ram_mb,
+        ram_mb: snap.process_ram_mb,
+        engine_ram_mb: snap.engine_ram_mb,
+        webview_ram_mb: snap.webview_ram_mb,
+        sampled_at_ms: snap.sampled_at_ms,
+        is_real_time: true,
+        system_used_mb: snap.used_mb,
+        system_total_mb: snap.total_mb,
+        system_available_mb: snap.available_mb,
+        system_percent: snap.usage_percent,
+        system_used_gb: round1(snap.used_mb / 1024.0),
+        system_total_gb: round1(snap.total_mb / 1024.0),
+        system_available_gb: round1(snap.available_mb / 1024.0),
+        used_mb: snap.used_mb,
+        total_mb: snap.total_mb,
+        available_mb: snap.available_mb,
+        usage_percent: snap.usage_percent,
     };
 
     let body = serde_json::to_string(&status).unwrap_or_default();
@@ -1671,6 +1689,7 @@ pub fn handle_uninstall_windows_font(
                 path_str,
             ) {
                 Ok(val) => {
+                    SystemHealthChecker::invalidate_health_report_cache();
                     {
                         let mut st = state.write().unwrap();
                         let _ = st.refresh_system_fonts();
@@ -1898,6 +1917,27 @@ pub fn handle_toggle_autostart(mut req: Request, cors_origin: Header, json_heade
     }
 }
 
+const STORAGE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct CachedStorageReport {
+    scanned_at: Instant,
+    payload: serde_json::Value,
+}
+
+static STORAGE_BREAKDOWN_CACHE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), CachedStorageReport>>> =
+    OnceLock::new();
+
+fn storage_breakdown_cache() -> &'static Mutex<HashMap<(PathBuf, PathBuf), CachedStorageReport>> {
+    STORAGE_BREAKDOWN_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn invalidate_storage_cache() {
+    if let Ok(mut guard) = storage_breakdown_cache().lock() {
+        guard.clear();
+    }
+}
+
 fn dir_usage_stats(path: &std::path::Path) -> (u64, usize) {
     fn walk(dir: &std::path::Path, bytes: &mut u64, files: &mut usize) {
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -1922,17 +1962,43 @@ fn dir_usage_stats(path: &std::path::Path) -> (u64, usize) {
     (bytes, files)
 }
 
-/// GET /api/system/storage: returns exact bytes and file counts across managed Fontivo buckets.
-pub fn handle_system_storage(
-    req: Request,
-    state: &Arc<RwLock<AppState>>,
-    cors_origin: Header,
-    json_header: Header,
-) {
-    let data_dir = {
-        let st = state.read().unwrap();
-        st.data_dir.clone()
+fn paths_match_normalized(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
     };
+    norm(a) == norm(b)
+}
+
+/// Computes exact bytes and file counts across all managed Fontivo storage buckets in parallel
+/// using `std::thread::scope` with a 30-second in-memory cache (`force=true` bypasses cache).
+pub fn compute_storage_breakdown(data_dir: &std::path::Path, force: bool) -> serde_json::Value {
+    let default_data_dir = crate::engine::lifecycle::get_app_data_dir();
+    let downloads_dir = if paths_match_normalized(data_dir, &default_data_dir) {
+        crate::engine::LibraryStorageManager::get_downloads_dir()
+    } else {
+        data_dir.join("Downloads")
+    };
+
+    let cache_key = (data_dir.to_path_buf(), downloads_dir.clone());
+    if !force {
+        if let Ok(guard) = storage_breakdown_cache().lock() {
+            if let Some(entry) = guard.get(&cache_key) {
+                if entry.scanned_at.elapsed() < STORAGE_CACHE_TTL {
+                    let mut cached_payload = entry.payload.clone();
+                    if let Some(obj) = cached_payload.as_object_mut() {
+                        obj.insert("cached".to_string(), serde_json::json!(true));
+                        obj.insert("scanMs".to_string(), serde_json::json!(0u64));
+                    }
+                    return cached_payload;
+                }
+            }
+        }
+    }
+
+    let scan_start = Instant::now();
 
     let fonts_root = data_dir.join("Fonts");
     let imported_dir = fonts_root.join("Imported");
@@ -1943,15 +2009,44 @@ pub fn handle_system_storage(
     let pack_archives_dir = cache_dir.join("PackArchives");
     let workspaces_dir = data_dir.join("Workspaces");
     let backups_dir = data_dir.join("Backups");
+    let updates_dir = data_dir.join("Updates");
 
-    let (imported_bytes, imported_files) = dir_usage_stats(&imported_dir);
-    let (custom_bytes, custom_files) = dir_usage_stats(&custom_dir);
-    let (google_bytes, google_files) = dir_usage_stats(&google_dir);
-    let (packs_bytes, packs_files) = dir_usage_stats(&packs_dir);
-    let (cache_bytes, cache_files) = dir_usage_stats(&cache_dir);
-    let (pack_archives_bytes, pack_archives_files) = dir_usage_stats(&pack_archives_dir);
-    let (workspaces_bytes, workspaces_files) = dir_usage_stats(&workspaces_dir);
-    let (backups_bytes, backups_files) = dir_usage_stats(&backups_dir);
+    let (
+        (imported_bytes, imported_files),
+        (custom_bytes, custom_files),
+        (google_bytes, google_files),
+        (packs_bytes, packs_files),
+        (cache_bytes, cache_files),
+        (pack_archives_bytes, pack_archives_files),
+        (workspaces_bytes, workspaces_files),
+        (backups_bytes, backups_files),
+        (updates_bytes, updates_files),
+        (downloads_bytes, downloads_files),
+    ) = std::thread::scope(|s| {
+        let h_imported = s.spawn(|| dir_usage_stats(&imported_dir));
+        let h_custom = s.spawn(|| dir_usage_stats(&custom_dir));
+        let h_google = s.spawn(|| dir_usage_stats(&google_dir));
+        let h_packs = s.spawn(|| dir_usage_stats(&packs_dir));
+        let h_cache = s.spawn(|| dir_usage_stats(&cache_dir));
+        let h_archives = s.spawn(|| dir_usage_stats(&pack_archives_dir));
+        let h_workspaces = s.spawn(|| dir_usage_stats(&workspaces_dir));
+        let h_backups = s.spawn(|| dir_usage_stats(&backups_dir));
+        let h_updates = s.spawn(|| dir_usage_stats(&updates_dir));
+        let h_downloads = s.spawn(|| dir_usage_stats(&downloads_dir));
+
+        (
+            h_imported.join().unwrap_or((0, 0)),
+            h_custom.join().unwrap_or((0, 0)),
+            h_google.join().unwrap_or((0, 0)),
+            h_packs.join().unwrap_or((0, 0)),
+            h_cache.join().unwrap_or((0, 0)),
+            h_archives.join().unwrap_or((0, 0)),
+            h_workspaces.join().unwrap_or((0, 0)),
+            h_backups.join().unwrap_or((0, 0)),
+            h_updates.join().unwrap_or((0, 0)),
+            h_downloads.join().unwrap_or((0, 0)),
+        )
+    });
 
     let total_bytes = imported_bytes
         .saturating_add(custom_bytes)
@@ -1959,7 +2054,9 @@ pub fn handle_system_storage(
         .saturating_add(packs_bytes)
         .saturating_add(cache_bytes)
         .saturating_add(workspaces_bytes)
-        .saturating_add(backups_bytes);
+        .saturating_add(backups_bytes)
+        .saturating_add(updates_bytes)
+        .saturating_add(downloads_bytes);
 
     let total_files = imported_files
         + custom_files
@@ -1967,56 +2064,100 @@ pub fn handle_system_storage(
         + packs_files
         + cache_files
         + workspaces_files
-        + backups_files;
+        + backups_files
+        + updates_files
+        + downloads_files;
 
-    respond_json(
-        req,
-        200,
-        serde_json::json!({
-            "success": true,
-            "imported": {
-                "bytes": imported_bytes,
-                "fileCount": imported_files,
-                "path": imported_dir.to_string_lossy().to_string()
+    let scan_ms = scan_start.elapsed().as_millis() as u64;
+
+    let payload = serde_json::json!({
+        "success": true,
+        "imported": {
+            "bytes": imported_bytes,
+            "fileCount": imported_files,
+            "path": imported_dir.to_string_lossy().to_string()
+        },
+        "custom": {
+            "bytes": custom_bytes,
+            "fileCount": custom_files,
+            "path": custom_dir.to_string_lossy().to_string()
+        },
+        "google": {
+            "bytes": google_bytes,
+            "fileCount": google_files,
+            "path": google_dir.to_string_lossy().to_string()
+        },
+        "packs": {
+            "bytes": packs_bytes,
+            "fileCount": packs_files,
+            "path": packs_dir.to_string_lossy().to_string()
+        },
+        "cache": {
+            "bytes": cache_bytes,
+            "fileCount": cache_files,
+            "path": cache_dir.to_string_lossy().to_string(),
+            "packArchivesBytes": pack_archives_bytes,
+            "packArchivesFiles": pack_archives_files
+        },
+        "workspaces": {
+            "bytes": workspaces_bytes,
+            "fileCount": workspaces_files,
+            "path": workspaces_dir.to_string_lossy().to_string()
+        },
+        "backups": {
+            "bytes": backups_bytes,
+            "fileCount": backups_files,
+            "path": backups_dir.to_string_lossy().to_string()
+        },
+        "updates": {
+            "bytes": updates_bytes,
+            "fileCount": updates_files,
+            "path": updates_dir.to_string_lossy().to_string()
+        },
+        "downloads": {
+            "bytes": downloads_bytes,
+            "fileCount": downloads_files,
+            "path": downloads_dir.to_string_lossy().to_string()
+        },
+        "totalBytes": total_bytes,
+        "totalFiles": total_files,
+        "cached": false,
+        "scanMs": scan_ms,
+        "appVersion": env!("CARGO_PKG_VERSION")
+    });
+
+    if let Ok(mut guard) = storage_breakdown_cache().lock() {
+        guard.insert(
+            cache_key,
+            CachedStorageReport {
+                scanned_at: Instant::now(),
+                payload: payload.clone(),
             },
-            "custom": {
-                "bytes": custom_bytes,
-                "fileCount": custom_files,
-                "path": custom_dir.to_string_lossy().to_string()
-            },
-            "google": {
-                "bytes": google_bytes,
-                "fileCount": google_files,
-                "path": google_dir.to_string_lossy().to_string()
-            },
-            "packs": {
-                "bytes": packs_bytes,
-                "fileCount": packs_files,
-                "path": packs_dir.to_string_lossy().to_string()
-            },
-            "cache": {
-                "bytes": cache_bytes,
-                "fileCount": cache_files,
-                "path": cache_dir.to_string_lossy().to_string(),
-                "packArchivesBytes": pack_archives_bytes,
-                "packArchivesFiles": pack_archives_files
-            },
-            "workspaces": {
-                "bytes": workspaces_bytes,
-                "fileCount": workspaces_files,
-                "path": workspaces_dir.to_string_lossy().to_string()
-            },
-            "backups": {
-                "bytes": backups_bytes,
-                "fileCount": backups_files,
-                "path": backups_dir.to_string_lossy().to_string()
-            },
-            "totalBytes": total_bytes,
-            "totalFiles": total_files
-        }),
-        cors_origin,
-        json_header,
-    );
+        );
+    }
+
+    payload
+}
+
+/// GET /api/system/storage: returns exact bytes and file counts across managed Fontivo buckets.
+pub fn handle_system_storage(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    query_params: &HashMap<String, String>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let data_dir = {
+        let st = state.read().unwrap();
+        st.data_dir.clone()
+    };
+    let force = query_params
+        .get("force")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false);
+
+    let payload = compute_storage_breakdown(&data_dir, force);
+    respond_json(req, 200, payload, cors_origin, json_header);
 }
 
 /// POST /api/system/storage/cleanup: deletes leftover `.zip` and `.part` files inside
@@ -2063,6 +2204,8 @@ pub fn handle_system_storage_cleanup(
     if archives_dir.exists() && archives_dir.is_dir() {
         cleanup_dir(&archives_dir, &mut freed_bytes, &mut removed_files);
     }
+
+    invalidate_storage_cache();
 
     respond_json(
         req,

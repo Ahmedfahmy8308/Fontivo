@@ -1,9 +1,10 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use Fontivo::server::security::{
-    self, sanitize_and_validate_font_family, validate_design_file, validate_download_url,
-    validate_executable_path, validate_font_magic_bytes, validate_ip_is_public, validate_origin,
-    MAX_DESIGN_FILE_SIZE_BYTES,
+    self, sanitize_and_validate_font_family, validate_design_bytes, validate_design_file,
+    validate_download_url, validate_executable_path, validate_font_magic_bytes,
+    validate_ip_is_public, validate_origin, SecurityError, MAX_DESIGN_FILE_SIZE_BYTES,
+    MAX_LOCAL_DESIGN_FILE_SIZE_BYTES,
 };
 
 // =========================================================================
@@ -436,6 +437,58 @@ fn test_design_file_max_size_rejection() {
         "Expected file exceeding {} bytes to be rejected, got: {:?}",
         MAX_DESIGN_FILE_SIZE_BYTES,
         res
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_psb_design_file_and_bytes_validation_and_5gb_limit() {
+    // 1. Verify 5 GB local design file limit constant
+    assert_eq!(
+        MAX_LOCAL_DESIGN_FILE_SIZE_BYTES,
+        5 * 1024 * 1024 * 1024,
+        "Local design file limit must be 5 GB"
+    );
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("fontivo_psb_security_test_{}", std::process::id()));
+    let _ = fs::create_dir_all(&temp_dir);
+
+    // 2. Genuine PSB (8BPS version 2) accepted by both file & bytes validators
+    let mut psb_data = b"8BPS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x03".to_vec();
+    psb_data.resize(64, 0);
+    let psb_path = temp_dir.join("billboard_master.psb");
+    fs::write(&psb_path, &psb_data).unwrap();
+    assert!(
+        validate_design_file(&psb_path).is_ok(),
+        "Valid .psb file must pass validate_design_file"
+    );
+    assert!(
+        validate_design_bytes("billboard_master.psb", &psb_data).is_ok(),
+        "Valid .psb bytes must pass validate_design_bytes"
+    );
+    assert!(
+        validate_design_bytes("BILLBOARD_MASTER.PSB", &psb_data).is_ok(),
+        "Uppercase .PSB bytes must pass validate_design_bytes"
+    );
+
+    // 3. Spoofed .psb without 8BPS magic signature rejected by both validators
+    let fake_psb_path = temp_dir.join("spoofed.psb");
+    fs::write(&fake_psb_path, b"NOT_A_PHOTOSHOP_LARGE_DOCUMENT").unwrap();
+    assert!(
+        matches!(
+            validate_design_file(&fake_psb_path),
+            Err(SecurityError::InvalidFileSignature(_))
+        ),
+        "Fake .psb file must be rejected with InvalidFileSignature"
+    );
+    assert!(
+        matches!(
+            validate_design_bytes("spoofed.psb", b"NOT_A_PHOTOSHOP_LARGE_DOCUMENT"),
+            Err(SecurityError::InvalidFileSignature(_))
+        ),
+        "Fake .psb bytes must be rejected with InvalidFileSignature"
     );
 
     let _ = fs::remove_dir_all(&temp_dir);

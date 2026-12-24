@@ -48,7 +48,12 @@ export interface StorageBreakdownData {
   workspaces: StorageCategoryStat;
   backups: StorageCategoryStat;
   cache: StorageCategoryStat;
+  updates: StorageCategoryStat;
+  downloads: StorageCategoryStat;
   totalBytes: number;
+  scanMs?: number | null;
+  cached?: boolean;
+  appVersion?: string | null;
 }
 
 function parseCategoryStat(raw: any): StorageCategoryStat {
@@ -71,6 +76,8 @@ export function normalizeStorageBreakdown(raw: any): StorageBreakdownData {
   const workspaces = parseCategoryStat(raw?.workspaces);
   const backups = parseCategoryStat(raw?.backups);
   const cache = parseCategoryStat(raw?.cache);
+  const updates = parseCategoryStat(raw?.updates);
+  const downloads = parseCategoryStat(raw?.downloads);
   const sum =
     imported.bytes +
     custom.bytes +
@@ -78,8 +85,20 @@ export function normalizeStorageBreakdown(raw: any): StorageBreakdownData {
     packs.bytes +
     workspaces.bytes +
     backups.bytes +
-    cache.bytes;
+    cache.bytes +
+    updates.bytes +
+    downloads.bytes;
   const totalBytesRaw = Number(raw?.totalBytes ?? sum);
+  const rawScanMs = raw?.scanMs ?? raw?.scan_ms;
+  const scanMs =
+    rawScanMs != null && Number.isFinite(Number(rawScanMs)) && Number(rawScanMs) >= 0
+      ? Math.round(Number(rawScanMs))
+      : null;
+  const cached = typeof raw?.cached === "boolean" ? raw.cached : undefined;
+  const appVersion =
+    typeof raw?.appVersion === "string" && raw.appVersion.trim()
+      ? raw.appVersion.trim().replace(/^v/i, "")
+      : null;
   return {
     imported,
     custom,
@@ -88,9 +107,20 @@ export function normalizeStorageBreakdown(raw: any): StorageBreakdownData {
     workspaces,
     backups,
     cache,
+    updates,
+    downloads,
     totalBytes:
       Number.isFinite(totalBytesRaw) && totalBytesRaw >= 0 ? totalBytesRaw : sum,
+    scanMs,
+    cached,
+    appVersion,
   };
+}
+
+function cleanVersionLabel(raw?: string | null): string {
+  return String(raw || "")
+    .trim()
+    .replace(/^v/i, "");
 }
 
 export function formatStorageBytes(bytes: number): string {
@@ -115,6 +145,8 @@ export interface SettingsViewProps {
   t?: Record<string, string>;
   isRtl?: boolean;
   initialStorageBreakdown?: StorageBreakdownData | null;
+  initialUpdateStatus?: any;
+  initialFontsUpdateStatus?: any;
 }
 
 export default function SettingsView({
@@ -127,19 +159,24 @@ export default function SettingsView({
   t = {},
   isRtl = false,
   initialStorageBreakdown = null,
+  initialUpdateStatus = null,
+  initialFontsUpdateStatus = null,
 }: SettingsViewProps) {
   const [cleaning, setCleaning] = useState(false);
   const [cleanResult, setCleanResult] = useState<any>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<any>(null);
-  const [fontsUpdateStatus, setFontsUpdateStatus] = useState<any>({
-    libraryVersion: CLOUD_MANIFEST_VERSION,
-    embeddedVersion: CLOUD_MANIFEST_VERSION,
-    hasUpdate: false,
-    totalFonts: CLOUD_TOTAL_FONTS,
-    packCount: 15,
-  });
+  const [updateStatus, setUpdateStatus] = useState<any>(initialUpdateStatus);
+  const [liveInfoVersion, setLiveInfoVersion] = useState<string | null>(null);
+  const [fontsUpdateStatus, setFontsUpdateStatus] = useState<any>(
+    initialFontsUpdateStatus || {
+      libraryVersion: CLOUD_MANIFEST_VERSION,
+      embeddedVersion: CLOUD_MANIFEST_VERSION,
+      hasUpdate: false,
+      totalFonts: CLOUD_TOTAL_FONTS,
+      packCount: 15,
+    },
+  );
   const [checkingFontsUpdate, setCheckingFontsUpdate] = useState(false);
   const [storagePath, setStoragePath] = useState<string>(
     "%LOCALAPPDATA%\\Fontivo\\Fonts",
@@ -184,10 +221,13 @@ export default function SettingsView({
     message: string;
   } | null>(null);
 
-  const fetchStorageBreakdown = async () => {
+  const fetchStorageBreakdown = async (force = false) => {
     setLoadingStorage(true);
     try {
-      const res = await fetch("/api/system/storage-breakdown", {
+      const endpoint = force
+        ? "/api/system/storage?force=true"
+        : "/api/system/storage";
+      const res = await fetch(endpoint, {
         cache: "no-store",
       });
       if (res.ok) {
@@ -228,6 +268,9 @@ export default function SettingsView({
         if (typeof data?.downloadsDir === "string" && data.downloadsDir.trim()) {
           setDownloadsDir(data.downloadsDir);
         }
+        if (typeof data?.version === "string" && data.version.trim()) {
+          setLiveInfoVersion(cleanVersionLabel(data.version));
+        }
         setSystemPaths({
           dataDir: data.dataDir,
           packsDir: data.packsDir,
@@ -249,7 +292,7 @@ export default function SettingsView({
       })
       .catch(() => {});
 
-    fetch("/api/updater", { cache: "no-store" })
+    fetch("/api/updater/status", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setUpdateStatus(data);
@@ -259,23 +302,26 @@ export default function SettingsView({
     fetch("/api/catalog/packages", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data && data.libraryVersion) {
+        if (data && (data.libraryVersion || data.version || data.manifestVersion)) {
           setFontsUpdateStatus((prev: any) => ({
             ...prev,
             ...data,
+            libraryVersion: cleanVersionLabel(
+              data.libraryVersion || data.version || data.manifestVersion,
+            ),
           }));
         }
       })
       .catch(() => {});
 
-    fetchStorageBreakdown();
+    fetchStorageBreakdown(false);
   }, []);
 
   useEffect(() => {
     if (updateStatus?.status !== "downloading") return;
     const timer = setInterval(async () => {
       try {
-        const res = await fetch("/api/updater", { cache: "no-store" });
+        const res = await fetch("/api/updater/status", { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
           setUpdateStatus(data);
@@ -397,6 +443,12 @@ export default function SettingsView({
         setFontsUpdateStatus((prev: any) => ({
           ...prev,
           ...data,
+          libraryVersion: cleanVersionLabel(
+            data.libraryVersion ||
+              data.version ||
+              data.manifestVersion ||
+              prev.libraryVersion,
+          ),
           checkedNow: true,
         }));
       }
@@ -422,7 +474,7 @@ export default function SettingsView({
           removedFiles,
           message: data?.message,
         });
-        await fetchStorageBreakdown();
+        await fetchStorageBreakdown(true);
       } else {
         setCacheCleanResult({
           success: false,
@@ -512,6 +564,18 @@ export default function SettingsView({
     }
   };
 
+  const displayedAppVersion =
+    cleanVersionLabel(updateStatus?.currentVersion) ||
+    cleanVersionLabel(storageBreakdown?.appVersion) ||
+    cleanVersionLabel(liveInfoVersion) ||
+    cleanVersionLabel(APP_VERSION);
+  const displayedCatalogVersion =
+    cleanVersionLabel(
+      fontsUpdateStatus?.libraryVersion ||
+        fontsUpdateStatus?.version ||
+        fontsUpdateStatus?.manifestVersion,
+    ) || CLOUD_MANIFEST_VERSION;
+
   return (
     <div
       className="flex-1 overflow-y-auto p-5 sm:p-6 md:p-8 space-y-7 bg-[var(--color-back-main)] text-[var(--color-text-main)] select-none w-full"
@@ -544,10 +608,11 @@ export default function SettingsView({
             </p>
           </div>
           <span
+            data-testid="settings-app-version-badge"
             className="px-3.5 py-1.5 rounded-full bg-[var(--color-control)] border border-[var(--color-border)] text-xs font-mono font-medium text-[var(--color-text-muted)] self-start md:self-center whitespace-nowrap shrink-0"
             dir="ltr"
           >
-            {`Fontivo v${updateStatus?.currentVersion || APP_VERSION}`}
+            {`Fontivo v${displayedAppVersion}`}
           </span>
         </div>
 
@@ -695,7 +760,7 @@ export default function SettingsView({
                   className="h-8 px-3 rounded-lg bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-[var(--color-text-header)] text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#B7A1D9]" />
-                  <span>{isRtl ? "فتح AppData" : "Open AppData"}</span>
+                  <span>{isRtl ? "فتح مجلد البيانات" : "Open AppData"}</span>
                 </button>
               </div>
             </div>
@@ -758,7 +823,7 @@ export default function SettingsView({
                 },
                 {
                   scope: "updates",
-                  label: isRtl ? "مجلد التحديثات (Updater)" : "App Updater Cache",
+                  label: isRtl ? "مجلد التحديثات" : "App Updater Cache",
                   path: systemPaths.updatesDir || "%LOCALAPPDATA%\\Fontivo\\Updates",
                 },
                 {
@@ -768,7 +833,7 @@ export default function SettingsView({
                 },
                 {
                   scope: "roaming",
-                  label: isRtl ? "إعدادات المستخدم (Roaming)" : "User Roaming Profile",
+                  label: isRtl ? "إعدادات المستخدم" : "User Roaming Profile",
                   path: systemPaths.roamingDir || "%APPDATA%\\Fontivo",
                 },
               ].map((dirItem) => (
@@ -854,18 +919,28 @@ export default function SettingsView({
                         ? "..."
                         : "0.0 MB"}
                   </span>
+                  {storageBreakdown?.scanMs != null && (
+                    <span
+                      data-testid="storage-scan-latency"
+                      dir="ltr"
+                      className="px-2 py-0.5 rounded-full bg-[#B7A1D9]/12 border border-[#B7A1D9]/30 font-mono text-[10px] font-semibold text-[#B7A1D9] tabular-nums whitespace-nowrap"
+                    >
+                      {`${storageBreakdown.scanMs} ms`}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[var(--color-text-muted)] text-xs mt-1 leading-relaxed">
                   {isRtl
-                    ? "توزيع دقيق لحجم الخطوط المستوردة والخاصة وحزم السحابة ومساحات العمل والملفات المؤقتة."
-                    : "Live disk breakdown across imported fonts, custom uploads, cloud packs, workspaces, backups, and temporary cache."}
+                    ? "توزيع دقيق لحجم الخطوط المستوردة والخاصة وحزم السحابة والتحديثات والتنزيلات ومساحات العمل والملفات المؤقتة."
+                    : "Live disk breakdown across imported fonts, custom uploads, cloud packs, updates, downloads, workspaces, backups, and temporary cache."}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
                 <button
                   type="button"
-                  onClick={fetchStorageBreakdown}
+                  data-testid="refresh-storage-btn"
+                  onClick={() => fetchStorageBreakdown(true)}
                   disabled={loadingStorage}
                   className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-[var(--color-text-header)] font-sans font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
@@ -919,7 +994,7 @@ export default function SettingsView({
                 },
                 {
                   key: "google",
-                  label: "Google",
+                  label: isRtl ? "خطوط جوجل" : "Google Fonts",
                   stat: b.google,
                   dotClass: "bg-sky-400",
                 },
@@ -928,6 +1003,18 @@ export default function SettingsView({
                   label: isRtl ? "الحزم السحابية" : "Packs",
                   stat: b.packs,
                   dotClass: "bg-[#B7A1D9]",
+                },
+                {
+                  key: "updates",
+                  label: isRtl ? "التحديثات" : "App Updater",
+                  stat: b.updates,
+                  dotClass: "bg-cyan-400",
+                },
+                {
+                  key: "downloads",
+                  label: isRtl ? "التنزيلات" : "Downloads",
+                  stat: b.downloads,
+                  dotClass: "bg-teal-400",
                 },
                 {
                   key: "workspaces",
@@ -969,10 +1056,11 @@ export default function SettingsView({
                     })}
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     {items.map((item) => (
                       <div
                         key={item.key}
+                        data-testid={`storage-bucket-${item.key}`}
                         className="p-3 rounded-xl bg-[var(--color-back-subtle)] border border-[var(--color-border-subtle)] space-y-1.5 min-w-0"
                       >
                         <div className="flex items-center gap-2 text-[11px] font-sans font-bold text-[var(--color-text-header)]">
@@ -1271,7 +1359,7 @@ export default function SettingsView({
                 </div>
                 <div className="text-[var(--color-text-muted)] text-xs mt-1">
                   <span dir="ltr" className="font-mono inline-block">
-                    {`Fontivo v${updateStatus?.currentVersion || APP_VERSION}`}
+                    {`Fontivo v${displayedAppVersion}`}
                   </span>{" "}
                   —{" "}
                   {t.releaseChannel ||
@@ -1392,8 +1480,8 @@ export default function SettingsView({
                                 ? `يتوفر إصدار أحدث v${updateStatus.latestVersion} (المثبت: v${updateStatus.currentVersion}).`
                                 : `Newer release v${updateStatus.latestVersion} is available (installed: v${updateStatus.currentVersion}).`
                               : isRtl
-                                ? `برنامج Fontivo محدث لأحدث إصدار رسمي (v${updateStatus.currentVersion || APP_VERSION}).`
-                                : `Fontivo is up to date on the latest official release (v${updateStatus.currentVersion || APP_VERSION}).`}
+                                ? `برنامج Fontivo محدث لأحدث إصدار رسمي (v${displayedAppVersion}).`
+                                : `Fontivo is up to date on the latest official release (v${displayedAppVersion}).`}
                     </span>
                   </div>
                   {updateStatus.status === "ready_to_install" && (
@@ -1442,11 +1530,11 @@ export default function SettingsView({
                       : "Cloud Font Packs Catalog (Fontivo-Fonts)"}
                   </span>
                   <span
+                    data-testid="settings-catalog-version-badge"
                     dir="ltr"
                     className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#B7A1D9]/15 text-[#B7A1D9] border border-[#B7A1D9]/30"
                   >
-                    v
-                    {fontsUpdateStatus.libraryVersion || CLOUD_MANIFEST_VERSION}
+                    {`v${displayedCatalogVersion}`}
                   </span>
                 </div>
                 <div className="text-[11px] text-[var(--color-text-muted)] mt-1">

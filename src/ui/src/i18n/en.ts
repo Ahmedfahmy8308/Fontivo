@@ -82,10 +82,10 @@ export const en = {
   photoshopIntegration: "Photoshop Auto-Integration",
   photoshopDetected: "Design File Automatically Detected!",
   dropPsdHere:
-    "Drop PSD / AI file here for instant auto-inspection and activation",
+    "Drop PSD / PSB / AI file here for instant auto-inspection and activation",
   autoActivatedFonts: "Missing fonts automatically activated in RAM!",
   activateAllDesignFonts: "Activate All Design Fonts in RAM",
-  scanDesignFile: "Inspect Design File (PSD, AI, INDD)",
+  scanDesignFile: "Inspect Design File (PSD, PSB, AI, INDD)",
 
   // User Guidelines & Manual
   userGuide: "Comprehensive User Guide for Designers",

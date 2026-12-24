@@ -8,11 +8,17 @@ use tiny_http::{Header, Request};
 
 use super::common::{decode_base64_bytes, read_body, respond_json, respond_json_str};
 use crate::google::GoogleFontsManager;
-use crate::scanner::adobe_scanner::{AdobeScanner, DesignFontItem, DesignInspectionResult};
+use crate::scanner::adobe_scanner::{
+    AdobeScanner, DesignFontItem, DesignInspectionResult, ScanMetadata,
+};
+use crate::server::adobe_listener::{AdobeListener, ADOBE_SCAN_WORKERS};
 use crate::server::security::{
     validate_design_bytes, validate_design_file, MAX_DESIGN_FILE_SIZE_BYTES,
 };
 use crate::server::state::{AppState, PendingAdobeDocument};
+
+/// Maximum design file size advertised to clients in GB.
+pub const MAX_DESIGN_FILE_SIZE_GB: u64 = 5;
 
 /// Per-document cache of raw extracted font names (keyed by `doc_id`) so live 4-tier
 /// resolution always evaluates every detected font against the latest library + Google catalog.
@@ -34,18 +40,8 @@ fn get_document_extracted_fonts(doc: &PendingAdobeDocument) -> Vec<String> {
             }
         }
     }
-    // Fallback: reconstruct from file_path or PendingAdobeDocument matched + missing lists
-    if let Some(ref fp) = doc.file_path {
-        let p = Path::new(fp);
-        if p.exists() {
-            if let Ok(names) = AdobeScanner::extract_font_names(p) {
-                if !names.is_empty() {
-                    register_document_extracted_fonts(&doc.id, names.clone());
-                    return names;
-                }
-            }
-        }
-    }
+    // Pure in-memory fallback from PendingAdobeDocument matched + missing lists
+    // (NEVER performs disk I/O while AppState read lock is held)
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in doc.matched_fonts.iter().chain(doc.missing_fonts.iter()) {
@@ -458,6 +454,9 @@ fn build_design_inspection_result(
     names: Vec<String>,
     file_path: String,
     file_name: String,
+    scan_ms: u64,
+    scan_method: &str,
+    file_size_bytes: u64,
     st: &AppState,
 ) -> DesignInspectionResult {
     let mut items = Vec::new();
@@ -553,18 +552,40 @@ fn build_design_inspection_result(
         available_fonts,
         missing_fonts,
         fonts: items,
+        scan_ms,
+        scan_method: scan_method.to_string(),
+        file_size_bytes,
     }
 }
 
+/// Builds a `DesignInspectionResult` from already-extracted `ScanMetadata` so callers can perform
+/// all disk I/O and binary scanning OUTSIDE any `AppState` lock.
+pub fn build_design_inspection_with_meta(
+    meta: ScanMetadata,
+    file_path: String,
+    file_name: String,
+    st: &AppState,
+) -> DesignInspectionResult {
+    build_design_inspection_result(
+        meta.fonts,
+        file_path,
+        file_name,
+        meta.scan_ms,
+        meta.scan_method,
+        meta.file_size_bytes,
+        st,
+    )
+}
+
 pub fn inspect_design_helper(path: &Path, st: &AppState) -> Result<DesignInspectionResult, String> {
-    let names = AdobeScanner::extract_font_names(path)?;
+    let meta = AdobeScanner::extract_font_names_with_meta(path)?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_string();
-    Ok(build_design_inspection_result(
-        names,
+    Ok(build_design_inspection_with_meta(
+        meta,
         path.to_string_lossy().to_string(),
         file_name,
         st,
@@ -577,9 +598,9 @@ pub fn inspect_design_bytes_helper(
     st: &AppState,
 ) -> Result<DesignInspectionResult, String> {
     validate_design_bytes(file_name, bytes).map_err(|e| e.to_string())?;
-    let names = AdobeScanner::extract_font_names_from_bytes(bytes);
-    Ok(build_design_inspection_result(
-        names,
+    let meta = AdobeScanner::extract_font_names_from_bytes_with_meta(bytes);
+    Ok(build_design_inspection_with_meta(
+        meta,
         file_name.to_string(),
         file_name.to_string(),
         st,
@@ -613,7 +634,7 @@ pub fn handle_inspect_design(
     if let Ok(data) = serde_json::from_str::<InspectReq>(&body) {
         let path = Path::new(&data.file_path);
 
-        // Security check: validate size limit and authentic file magic signatures
+        // Security check: validate 5 GB size limit and authentic file magic signatures (incl. .psb)
         if let Err(sec_err) = validate_design_file(path) {
             respond_json(
                 req,
@@ -625,66 +646,9 @@ pub fn handle_inspect_design(
             return;
         }
 
-        let google_map = build_google_catalog_lookup();
-        let res = {
-            let st = state.read().unwrap();
-            inspect_design_helper(path, &st).map(|inspection| {
-                let raw_names: Vec<String> =
-                    inspection.fonts.iter().map(|f| f.name.clone()).collect();
-                let (resolved_fonts, counts) =
-                    resolve_fonts_four_tier(&raw_names, &st, &google_map);
-                (inspection, raw_names, resolved_fonts, counts)
-            })
-        };
-
-        match res {
-            Ok((inspection, raw_names, resolved_fonts, counts)) => {
-                // Register manually scanned file so 1-click activation works seamlessly
-                let doc_id = format!("manual::{}", inspection.file_name.to_ascii_lowercase());
-                register_document_extracted_fonts(&doc_id, raw_names);
-
-                if let Ok(mut st) = state.write() {
-                    let now_sec = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    let app_name = infer_adobe_app_from_filename(&inspection.file_name).to_string();
-                    let pending = PendingAdobeDocument {
-                        id: doc_id.clone(),
-                        app_name,
-                        window_title: inspection.file_name.clone(),
-                        document_name: inspection.file_name.clone(),
-                        file_path: Some(inspection.file_path.clone()),
-                        detected_at: now_sec,
-                        matched_fonts: inspection.available_fonts.clone(),
-                        missing_fonts: inspection.missing_fonts.clone(),
-                        matched_font_ids: inspection.available_ids.clone(),
-                        already_active_count: inspection.already_active_count,
-                        total_fonts: inspection.total_fonts,
-                        dismissed: false,
-                        activated: false,
-                    };
-                    st.dismissed_adobe_doc_ids.remove(&doc_id);
-                    if let Some(existing) =
-                        st.pending_adobe_docs.iter_mut().find(|d| d.id == doc_id)
-                    {
-                        *existing = pending;
-                    } else {
-                        st.pending_adobe_docs.push(pending);
-                    }
-                }
-
-                let mut val = serde_json::to_value(&inspection).unwrap_or_default();
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("documentId".to_string(), serde_json::json!(doc_id));
-                    obj.insert(
-                        "resolvedFonts".to_string(),
-                        serde_json::json!(resolved_fonts),
-                    );
-                    obj.insert("counts".to_string(), serde_json::json!(counts));
-                }
-                respond_json(req, 200, val, cors_origin, json_header);
-            }
+        // Perform all disk I/O & smart binary PSD/PSB seeking OUTSIDE any AppState lock!
+        let scan_meta = match AdobeScanner::extract_font_names_with_meta(path) {
+            Ok(meta) => meta,
             Err(e) => {
                 respond_json(
                     req,
@@ -693,8 +657,87 @@ pub fn handle_inspect_design(
                     cors_origin,
                     json_header,
                 );
+                return;
+            }
+        };
+
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let google_map = build_google_catalog_lookup();
+
+        let (inspection, raw_names, resolved_fonts, counts) = {
+            let st = state.read().unwrap();
+            let inspection = build_design_inspection_with_meta(
+                scan_meta,
+                path.to_string_lossy().to_string(),
+                file_name,
+                &st,
+            );
+            let raw_names: Vec<String> = inspection.fonts.iter().map(|f| f.name.clone()).collect();
+            let (resolved_fonts, counts) = resolve_fonts_four_tier(&raw_names, &st, &google_map);
+            (inspection, raw_names, resolved_fonts, counts)
+        };
+
+        // Register manually scanned file so 1-click activation works seamlessly
+        let doc_id = format!("manual::{}", inspection.file_name.to_ascii_lowercase());
+        register_document_extracted_fonts(&doc_id, raw_names);
+
+        if let Ok(mut st) = state.write() {
+            let now_sec = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let app_name = infer_adobe_app_from_filename(&inspection.file_name).to_string();
+            let pending = PendingAdobeDocument {
+                id: doc_id.clone(),
+                app_name,
+                window_title: inspection.file_name.clone(),
+                document_name: inspection.file_name.clone(),
+                file_path: Some(inspection.file_path.clone()),
+                detected_at: now_sec,
+                matched_fonts: inspection.available_fonts.clone(),
+                missing_fonts: inspection.missing_fonts.clone(),
+                matched_font_ids: inspection.available_ids.clone(),
+                already_active_count: inspection.already_active_count,
+                total_fonts: inspection.total_fonts,
+                dismissed: false,
+                activated: false,
+            };
+            st.dismissed_adobe_doc_ids.remove(&doc_id);
+            if let Some(existing) = st.pending_adobe_docs.iter_mut().find(|d| d.id == doc_id) {
+                *existing = pending;
+            } else {
+                st.pending_adobe_docs.push(pending);
             }
         }
+
+        let mut val = serde_json::to_value(&inspection).unwrap_or_default();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("documentId".to_string(), serde_json::json!(doc_id));
+            obj.insert(
+                "resolvedFonts".to_string(),
+                serde_json::json!(resolved_fonts),
+            );
+            obj.insert("counts".to_string(), serde_json::json!(counts));
+            obj.insert(
+                "maxFileSizeGb".to_string(),
+                serde_json::json!(MAX_DESIGN_FILE_SIZE_GB),
+            );
+            obj.insert("supportsPsb".to_string(), serde_json::json!(true));
+            obj.insert("smartPsdSeeker".to_string(), serde_json::json!(true));
+            obj.insert(
+                "parallelWorkers".to_string(),
+                serde_json::json!(ADOBE_SCAN_WORKERS),
+            );
+            obj.insert(
+                "scanningCount".to_string(),
+                serde_json::json!(AdobeListener::active_scan_count()),
+            );
+        }
+        respond_json(req, 200, val, cors_origin, json_header);
         return;
     }
 
@@ -843,21 +886,17 @@ pub fn handle_inspect_design_upload(
         return;
     }
 
+    // Extract font metadata OUTSIDE any AppState lock
+    let scan_meta = AdobeScanner::extract_font_names_from_bytes_with_meta(&file_bytes);
+
     let mut result = {
         let st = state.read().unwrap();
-        match inspect_design_bytes_helper(&clean_file_name, &file_bytes, &st) {
-            Ok(r) => r,
-            Err(e) => {
-                respond_json(
-                    req,
-                    400,
-                    serde_json::json!({ "success": false, "error": e }),
-                    cors_origin,
-                    json_header,
-                );
-                return;
-            }
-        }
+        build_design_inspection_with_meta(
+            scan_meta,
+            clean_file_name.clone(),
+            clean_file_name.clone(),
+            &st,
+        )
     };
 
     if auto_activate && !result.available_fonts.is_empty() {
@@ -917,6 +956,20 @@ pub fn handle_inspect_design_upload(
             serde_json::json!(resolved_fonts),
         );
         obj.insert("counts".to_string(), serde_json::json!(counts));
+        obj.insert(
+            "maxFileSizeGb".to_string(),
+            serde_json::json!(MAX_DESIGN_FILE_SIZE_GB),
+        );
+        obj.insert("supportsPsb".to_string(), serde_json::json!(true));
+        obj.insert("smartPsdSeeker".to_string(), serde_json::json!(true));
+        obj.insert(
+            "parallelWorkers".to_string(),
+            serde_json::json!(ADOBE_SCAN_WORKERS),
+        );
+        obj.insert(
+            "scanningCount".to_string(),
+            serde_json::json!(AdobeListener::active_scan_count()),
+        );
     }
 
     respond_json_str(
@@ -1007,7 +1060,55 @@ pub fn handle_pending_activations(
             "success": true,
             "runningApps": running_apps,
             "documents": enriched_docs,
-            "totalPendingFonts": total_pending_fonts
+            "totalPendingFonts": total_pending_fonts,
+            "maxFileSizeGb": MAX_DESIGN_FILE_SIZE_GB,
+            "supportsPsb": true,
+            "smartPsdSeeker": true,
+            "parallelWorkers": ADOBE_SCAN_WORKERS,
+            "scanningCount": AdobeListener::active_scan_count()
+        }),
+        cors_origin,
+        json_header,
+    );
+}
+
+/// GET /api/adobe/status
+/// Returns live Adobe Bridge status, running Adobe CC apps, active scan telemetry,
+/// and v1.2.1 capability flags (5 GB support, .psb support, smart PSD seeker, 4 parallel workers).
+pub fn handle_adobe_status(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let (running_apps, pending_docs_count, active_fonts_count) = {
+        let st = state.read().unwrap();
+        let pending = st
+            .pending_adobe_docs
+            .iter()
+            .filter(|d| !d.dismissed)
+            .count();
+        (
+            st.running_adobe_apps.clone(),
+            pending,
+            st.active_font_ids.len(),
+        )
+    };
+
+    respond_json(
+        req,
+        200,
+        serde_json::json!({
+            "success": true,
+            "running": true,
+            "runningApps": running_apps,
+            "pendingDocuments": pending_docs_count,
+            "activeFonts": active_fonts_count,
+            "maxFileSizeGb": MAX_DESIGN_FILE_SIZE_GB,
+            "supportsPsb": true,
+            "smartPsdSeeker": true,
+            "parallelWorkers": ADOBE_SCAN_WORKERS,
+            "scanningCount": AdobeListener::active_scan_count()
         }),
         cors_origin,
         json_header,
@@ -1100,6 +1201,40 @@ pub fn handle_activate_document(
 
     let google_map = build_google_catalog_lookup();
 
+    // If caller supplied a direct `filePath` that isn't already tracked in `pending_adobe_docs`,
+    // scan it OUTSIDE any `AppState` lock first so we never block writers during disk I/O.
+    let fallback_scanned_names: Option<(String, Vec<String>)> =
+        if let Some(ref fp) = payload.file_path {
+            let already_in_pending = {
+                let st = state.read().unwrap();
+                st.pending_adobe_docs.iter().any(|d| {
+                    if let Some(ref target_id) = payload.document_id {
+                        if d.id == *target_id {
+                            return true;
+                        }
+                    }
+                    d.file_path
+                        .as_deref()
+                        .map(|p| p.eq_ignore_ascii_case(fp))
+                        .unwrap_or(false)
+                })
+            };
+            if !already_in_pending {
+                let p = Path::new(fp);
+                if p.exists() && validate_design_file(p).is_ok() {
+                    AdobeScanner::extract_font_names(p)
+                        .ok()
+                        .map(|names| (fp.clone(), names))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
     type AdobeResolvedPlan = (String, Vec<usize>, Vec<(String, String)>);
     // Step 1: Resolve target document and collect local font IDs + exact (raw_name, google_family) pairs to activate
     let resolved_plan: Option<AdobeResolvedPlan> = {
@@ -1159,49 +1294,40 @@ pub fn handle_activate_document(
             }
 
             Some((doc.id.clone(), local_ids, google_requests))
-        } else if let Some(ref fp) = payload.file_path {
-            let p = Path::new(fp);
-            if p.exists() && validate_design_file(p).is_ok() {
-                if let Ok(raw_names) = AdobeScanner::extract_font_names(p) {
-                    let (resolved_fonts, _) = resolve_fonts_four_tier(&raw_names, &st, &google_map);
-                    let mut local_ids = Vec::new();
-                    let mut google_requests: Vec<(String, String)> = Vec::new();
-                    for rf in resolved_fonts {
-                        if let Some(ref single) = target_single_font {
-                            let matches_single = rf.name.eq_ignore_ascii_case(single)
-                                || rf
-                                    .google_family
-                                    .as_deref()
-                                    .map(|g| g.eq_ignore_ascii_case(single))
-                                    .unwrap_or(false);
-                            if !matches_single {
-                                continue;
-                            }
-                        }
-                        if rf.status == "local" && !rf.active {
-                            if let Some(fid) = rf.font_id {
-                                if !local_ids.contains(&fid) {
-                                    local_ids.push(fid);
-                                }
-                            }
-                        } else if rf.status == "google" {
-                            if let Some(gf) = rf.google_family {
-                                if !google_requests
-                                    .iter()
-                                    .any(|(rn, _)| rn.eq_ignore_ascii_case(&rf.name))
-                                {
-                                    google_requests.push((rf.name.clone(), gf));
-                                }
-                            }
+        } else if let Some((fp, raw_names)) = fallback_scanned_names {
+            let (resolved_fonts, _) = resolve_fonts_four_tier(&raw_names, &st, &google_map);
+            let mut local_ids = Vec::new();
+            let mut google_requests: Vec<(String, String)> = Vec::new();
+            for rf in resolved_fonts {
+                if let Some(ref single) = target_single_font {
+                    let matches_single = rf.name.eq_ignore_ascii_case(single)
+                        || rf
+                            .google_family
+                            .as_deref()
+                            .map(|g| g.eq_ignore_ascii_case(single))
+                            .unwrap_or(false);
+                    if !matches_single {
+                        continue;
+                    }
+                }
+                if rf.status == "local" && !rf.active {
+                    if let Some(fid) = rf.font_id {
+                        if !local_ids.contains(&fid) {
+                            local_ids.push(fid);
                         }
                     }
-                    Some((fp.clone(), local_ids, google_requests))
-                } else {
-                    None
+                } else if rf.status == "google" {
+                    if let Some(gf) = rf.google_family {
+                        if !google_requests
+                            .iter()
+                            .any(|(rn, _)| rn.eq_ignore_ascii_case(&rf.name))
+                        {
+                            google_requests.push((rf.name.clone(), gf));
+                        }
+                    }
                 }
-            } else {
-                None
             }
+            Some((fp, local_ids, google_requests))
         } else {
             None
         }

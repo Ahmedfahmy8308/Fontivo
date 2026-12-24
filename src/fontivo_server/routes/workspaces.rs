@@ -3314,6 +3314,7 @@ pub fn scan_workspace_folder(
                 if matches!(
                     ext.as_str(),
                     "psd"
+                        | "psb"
                         | "ai"
                         | "indd"
                         | "pdf"
@@ -3327,12 +3328,12 @@ pub fn scan_workspace_folder(
                 ) {
                     *total_scanned += 1;
                     local_designs += 1;
-                    let extracted = if matches!(ext.as_str(), "psd" | "ai" | "indd" | "pdf" | "svg")
-                    {
-                        crate::scanner::AdobeScanner::extract_font_names(&p).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
+                    let extracted =
+                        if matches!(ext.as_str(), "psd" | "psb" | "ai" | "indd" | "pdf" | "svg") {
+                            crate::scanner::AdobeScanner::extract_font_names(&p).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
                     let mut missing_fonts = Vec::new();
                     for ufont in &extracted {
                         all_fonts_used_set.insert(ufont.clone());
@@ -3665,7 +3666,18 @@ pub const MAX_DESIGN_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
 fn is_supported_design_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "psd" | "ai" | "indd" | "pdf" | "svg" | "png" | "jpg" | "jpeg" | "webp" | "fig" | "xd"
+        "psd"
+            | "psb"
+            | "ai"
+            | "indd"
+            | "pdf"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "fig"
+            | "xd"
     )
 }
 
@@ -3686,7 +3698,7 @@ fn build_design_metadata(
     file_size: u64,
     fonts_snapshot: &[crate::server::state::FontRecord],
 ) -> serde_json::Value {
-    let used_fonts = if matches!(ext, "psd" | "ai" | "indd" | "pdf" | "svg") {
+    let used_fonts = if matches!(ext, "psd" | "psb" | "ai" | "indd" | "pdf" | "svg") {
         crate::scanner::AdobeScanner::extract_font_names(dest_path).unwrap_or_default()
     } else {
         Vec::new()
@@ -3775,7 +3787,7 @@ pub fn upload_workspace_design(
             400,
             serde_json::json!({
                 "success": false,
-                "error": "Unsupported design format. Allowed: psd, ai, indd, pdf, svg, png, jpg, jpeg, webp, fig, xd"
+                "error": "Unsupported design format. Allowed: psd, psb, ai, indd, pdf, svg, png, jpg, jpeg, webp, fig, xd"
             }),
             cors_origin,
             json_header,
@@ -4092,7 +4104,7 @@ pub fn import_workspace_design_dialog(
         .add_filter(
             "Design Files",
             &[
-                "psd", "ai", "indd", "pdf", "svg", "png", "jpg", "jpeg", "webp", "fig", "xd",
+                "psd", "psb", "ai", "indd", "pdf", "svg", "png", "jpg", "jpeg", "webp", "fig", "xd",
             ],
         )
         .pick_files();

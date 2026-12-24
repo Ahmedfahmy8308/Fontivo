@@ -4846,7 +4846,7 @@ export default function WorkspacesView({
                 ref={designInputRef}
                 type="file"
                 multiple
-                accept=".psd,.ai,.indd,.pdf,.svg,.png,.jpg,.jpeg,.webp,.fig,.xd"
+                accept=".psd,.psb,.ai,.indd,.pdf,.svg,.png,.jpg,.jpeg,.webp,.fig,.xd"
                 onChange={(e) => {
                   if (e.target.files?.length) {
                     handleUploadDesigns(e.target.files);
@@ -4886,8 +4886,8 @@ export default function WorkspacesView({
                           ? "جاري الاستيراد..."
                           : "Importing..."
                         : isRtl
-                          ? "استيراد ملف تصميم (.PSD / .AI)"
-                          : "Import Design (.PSD / .AI)"}
+                          ? "استيراد ملف تصميم (.PSD / .PSB / .AI)"
+                          : "Import Design (.PSD / .PSB / .AI)"}
                     </span>
                   </button>
                   <button

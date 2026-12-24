@@ -715,7 +715,8 @@ where
             .min(work_items.len().max(1));
 
         // Thread-local collected results: (reg_name_base, reg_data, ext_upper, file_stem, font_id)
-        let collected_batches: Mutex<Vec<Vec<(String, String, String, String, usize)>>> =
+        type CollectedFontEntry = (String, String, String, String, usize);
+        let collected_batches: Mutex<Vec<Vec<CollectedFontEntry>>> =
             Mutex::new(Vec::with_capacity(num_workers));
 
         let progress_gate = Mutex::new((Instant::now(), on_progress));
@@ -735,8 +736,7 @@ where
                 let prog_template = prog.clone();
 
                 scope_handle.spawn(move || {
-                    let mut local_entries: Vec<(String, String, String, String, usize)> =
-                        Vec::new();
+                    let mut local_entries: Vec<CollectedFontEntry> = Vec::new();
 
                     loop {
                         if cancel_flag.load(Ordering::Relaxed)
@@ -777,6 +777,7 @@ where
                                     if let Ok(meta) = fs::metadata(&dest_file) {
                                         let mut perms = meta.permissions();
                                         if perms.readonly() {
+                                            #[allow(clippy::permissions_set_readonly_false)]
                                             perms.set_readonly(false);
                                             let _ = fs::set_permissions(&dest_file, perms);
                                         }
@@ -1011,8 +1012,8 @@ where
         on_progress(&prog);
 
         BatchResultPayload {
-            success: !was_cancelled
-                && !(succeeded_final == 0 && skipped_count == 0 && failed_final > 0),
+            success: !(was_cancelled
+                || (succeeded_final == 0 && skipped_count == 0 && failed_final > 0)),
             elevated: prog.elevated,
             cancelled: was_cancelled,
             scope: scope.to_string(),
@@ -1400,6 +1401,7 @@ where
                                     if let Ok(meta) = fs::metadata(file_path) {
                                         let mut perms = meta.permissions();
                                         if perms.readonly() {
+                                            #[allow(clippy::permissions_set_readonly_false)]
                                             perms.set_readonly(false);
                                             let _ = fs::set_permissions(file_path, perms);
                                         }

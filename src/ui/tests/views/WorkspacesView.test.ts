@@ -271,10 +271,11 @@ describe("WorkspacesView Component & Workspace Switching Tests", () => {
     expect(html).toContain("ابحث في كامل مكتبة الخطوط لإضافة خط إلى المشروع");
     expect(html).toContain("بحث في ملفات التصميم...");
 
-    // Preset Brand Folder Templates removed; Import Design (.PSD / .AI) button added
+    // Preset Brand Folder Templates removed; Import Design (.PSD / .PSB / .AI) button added
     expect(html).not.toContain("قوالب مجلدات الهوية الجاهزة");
     expect(html).not.toContain("1-Click Brand Folder Templates");
-    expect(html).toContain("استيراد ملف تصميم (.PSD / .AI)");
+    expect(html).toContain("استيراد ملف تصميم (.PSD / .PSB / .AI)");
+    expect(html).toContain(".psd,.psb,.ai");
     expect(html).toContain("ملفات التصميم والمجلدات الفرعية");
     expect(html).not.toContain("ملفات التصميم والمجلدات الفرعية (");
 

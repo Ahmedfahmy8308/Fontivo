@@ -152,19 +152,39 @@ describe("Fontivo App UI Audit Fixes Regression Suite", () => {
       expect(htmlLegacy).not.toContain("PRO STUDIO");
     });
 
-    it("never exposes Sparkles icons or internal port 27715 jargon in UI views and sets select contrast in CSS", () => {
-      const uiFiles = [
+    it("never exposes Sparkles icons anywhere in src/ui/src or internal port 27715 jargon in UI views and sets select contrast in CSS", () => {
+      const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+      const walkSourceFiles = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) {
+            out.push(...walkSourceFiles(full));
+          } else if (/\.(ts|tsx)$/.test(entry.name)) {
+            out.push(full);
+          }
+        }
+        return out;
+      };
+
+      const allUiSources = walkSourceFiles(srcRoot);
+      expect(allUiSources.length).toBeGreaterThan(20);
+      for (const file of allUiSources) {
+        const content = fs.readFileSync(file, "utf-8");
+        expect(content, `Sparkles found in ${file}`).not.toMatch(/\bSparkles\b/);
+      }
+
+      const noPortFiles = [
         "../src/components/layout/Sidebar.tsx",
         "../src/components/views/AdobeBridgeView.tsx",
         "../src/components/views/ColorStudioView.tsx",
         "../src/components/views/GoogleFontsView.tsx",
       ];
-      for (const rel of uiFiles) {
+      for (const rel of noPortFiles) {
         const content = fs.readFileSync(
           fileURLToPath(new URL(rel, import.meta.url)),
           "utf-8",
         );
-        expect(content).not.toMatch(/\bSparkles\b/);
         expect(content).not.toContain("27715");
       }
       const css = fs.readFileSync(
@@ -180,6 +200,7 @@ describe("Fontivo App UI Audit Fixes Regression Suite", () => {
   describe("4. Drag & Drop Design File Inspection (Native Upload, Never Native Dialog)", () => {
     it("filters dropped files to supported design extensions", () => {
       expect(isSupportedDesignFile("poster.psd")).toBe(true);
+      expect(isSupportedDesignFile("billboard.psb")).toBe(true);
       expect(isSupportedDesignFile("logo.AI")).toBe(true);
       expect(isSupportedDesignFile("book.indd")).toBe(true);
       expect(isSupportedDesignFile("brochure.pdf")).toBe(true);

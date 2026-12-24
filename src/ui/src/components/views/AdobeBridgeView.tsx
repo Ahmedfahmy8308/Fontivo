@@ -14,6 +14,8 @@ import {
   Globe,
   Monitor,
   HardDrive,
+  Gauge,
+  Cpu,
 } from "lucide-react";
 import { safeFetchJson } from "../../utils/safeFetch";
 import { upsertLiveOperation } from "../../utils/operationsBus";
@@ -233,13 +235,139 @@ export function normalizePendingActivations(
     .filter((d) => Boolean(d.documentName));
 }
 
+export interface AdobeBridgeMetadata {
+  maxFileSizeGb: number;
+  supportsPsb: boolean;
+  smartPsdSeeker: boolean;
+  parallelWorkers: number;
+  scanningCount: number;
+}
+
+export function normalizeAdobeBridgeMetadata(
+  payload: any,
+  prev: AdobeBridgeMetadata = {
+    maxFileSizeGb: 5,
+    supportsPsb: true,
+    smartPsdSeeker: true,
+    parallelWorkers: 4,
+    scanningCount: 0,
+  },
+): AdobeBridgeMetadata {
+  if (!payload || typeof payload !== "object") return prev;
+  const maxGbRaw = payload.maxFileSizeGb ?? payload.max_file_size_gb;
+  const parallelRaw = payload.parallelWorkers ?? payload.parallel_workers;
+  const scanningRaw = payload.scanningCount ?? payload.scanning_count;
+  return {
+    maxFileSizeGb:
+      maxGbRaw != null && Number.isFinite(Number(maxGbRaw)) && Number(maxGbRaw) > 0
+        ? Number(maxGbRaw)
+        : prev.maxFileSizeGb,
+    supportsPsb:
+      typeof payload.supportsPsb === "boolean"
+        ? payload.supportsPsb
+        : typeof payload.supports_psb === "boolean"
+          ? payload.supports_psb
+          : prev.supportsPsb,
+    smartPsdSeeker:
+      typeof payload.smartPsdSeeker === "boolean"
+        ? payload.smartPsdSeeker
+        : typeof payload.smart_psd_seeker === "boolean"
+          ? payload.smart_psd_seeker
+          : prev.smartPsdSeeker,
+    parallelWorkers:
+      parallelRaw != null &&
+      Number.isFinite(Number(parallelRaw)) &&
+      Number(parallelRaw) > 0
+        ? Number(parallelRaw)
+        : prev.parallelWorkers,
+    scanningCount:
+      scanningRaw != null &&
+      Number.isFinite(Number(scanningRaw)) &&
+      Number(scanningRaw) >= 0
+        ? Number(scanningRaw)
+        : prev.scanningCount,
+  };
+}
+
+export function formatDesignFileSize(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function isSmartSeekerMethod(method?: string | null): boolean {
+  if (!method) return false;
+  return /smart|seeker|binary/i.test(String(method));
+}
+
+export function formatInspectData(data: any, fallbackPath?: string) {
+  if (!data) return null;
+  const fPath = data.filePath || fallbackPath || "";
+  const fName = data.fileName || fPath.split(/[\\/]/).pop() || "";
+  const rawList = (
+    Array.isArray(data.resolvedFonts) && data.resolvedFonts.length > 0
+      ? data.resolvedFonts
+      : data.fonts || []
+  ).filter(
+    (f: any) =>
+      !isInternalAdobeNonFont(f?.name || f?.postScriptName || f?.family || ""),
+  );
+  const fontsList = rawList.map((f: any) => {
+    const normalized = normalizeAdobeFontEntry(f);
+    const isMatched =
+      normalized.status === "local" || normalized.status === "google";
+    return {
+      ...normalized,
+      matchedId: normalized.fontId,
+      id: normalized.fontId,
+      isMatched,
+      available: isMatched,
+      isActive: normalized.active,
+    };
+  });
+
+  const total = data.totalDetected ?? data.totalFonts ?? fontsList.length;
+  const matched =
+    data.matchedCount ?? fontsList.filter((f: any) => f.isMatched).length;
+  const rawScanMs = data.scanMs ?? data.scan_ms;
+  const scanMs =
+    rawScanMs != null && Number.isFinite(Number(rawScanMs)) && Number(rawScanMs) >= 0
+      ? Math.round(Number(rawScanMs))
+      : null;
+  const scanMethod = String(data.scanMethod ?? data.scan_method ?? "");
+  const rawBytes = data.fileSizeBytes ?? data.file_size_bytes;
+  const fileSizeBytes =
+    rawBytes != null && Number.isFinite(Number(rawBytes)) && Number(rawBytes) > 0
+      ? Number(rawBytes)
+      : null;
+
+  return {
+    success: true,
+    fileName: fName,
+    filePath: fPath,
+    totalDetected: total,
+    matchedCount: matched,
+    scanMs,
+    scanMethod,
+    fileSizeBytes,
+    fonts: fontsList,
+  };
+}
+
 export default function AdobeBridgeView({
   onRefreshStats,
   t = {},
   isRtl = false,
+  initialBridgeMeta = undefined,
+  initialInspectResult = null,
 }: any) {
   const [analyzing, setAnalyzing] = useState(false);
-  const [inspectResult, setInspectResult] = useState<any>(null);
+  const [inspectResult, setInspectResult] = useState<any>(initialInspectResult);
   const [inspectSearch, setInspectSearch] = useState("");
   const [filePath, setFilePath] = useState("");
   const [activating, setActivating] = useState(false);
@@ -249,6 +377,9 @@ export default function AdobeBridgeView({
 
   // Live Multi-Document Adobe Monitor State
   const [pendingDocs, setPendingDocs] = useState<PendingAdobeDocument[]>([]);
+  const [bridgeMeta, setBridgeMeta] = useState<AdobeBridgeMetadata>(() =>
+    normalizeAdobeBridgeMetadata(initialBridgeMeta),
+  );
   const [pollingPending, setPollingPending] = useState(false);
   const [activatingDocId, setActivatingDocId] = useState<string | null>(null);
   const [activatingFontKey, setActivatingFontKey] = useState<string | null>(
@@ -271,6 +402,7 @@ export default function AdobeBridgeView({
       });
       if (data) {
         setPendingDocs(normalizePendingActivations(data));
+        setBridgeMeta((prev) => normalizeAdobeBridgeMetadata(data, prev));
       }
     } catch {
       // ignore offline
@@ -365,48 +497,6 @@ export default function AdobeBridgeView({
     } finally {
       setActivatingFontKey(null);
     }
-  };
-
-  const formatInspectData = (data: any, fallbackPath?: string) => {
-    if (!data) return null;
-    const fPath = data.filePath || fallbackPath || "";
-    const fName = data.fileName || fPath.split(/[\\/]/).pop() || "";
-    const rawList = (
-      Array.isArray(data.resolvedFonts) && data.resolvedFonts.length > 0
-        ? data.resolvedFonts
-        : data.fonts || []
-    ).filter(
-      (f: any) =>
-        !isInternalAdobeNonFont(
-          f?.name || f?.postScriptName || f?.family || "",
-        ),
-    );
-    const fontsList = rawList.map((f: any) => {
-      const normalized = normalizeAdobeFontEntry(f);
-      const isMatched =
-        normalized.status === "local" || normalized.status === "google";
-      return {
-        ...normalized,
-        matchedId: normalized.fontId,
-        id: normalized.fontId,
-        isMatched,
-        available: isMatched,
-        isActive: normalized.active,
-      };
-    });
-
-    const total = data.totalDetected ?? data.totalFonts ?? fontsList.length;
-    const matched =
-      data.matchedCount ?? fontsList.filter((f: any) => f.isMatched).length;
-
-    return {
-      success: true,
-      fileName: fName,
-      filePath: fPath,
-      totalDetected: total,
-      matchedCount: matched,
-      fonts: fontsList,
-    };
   };
 
   const handleBrowseDesignFile = async () => {
@@ -641,6 +731,64 @@ export default function AdobeBridgeView({
               </span>
             ))}
           </div>
+        </div>
+
+        {/* Engine Capabilities Bar: 5 GB PSD/PSB + Async Non-Blocking Multi-Window Bridge */}
+        <div
+          data-testid="adobe-capabilities-bar"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span
+            data-testid="adobe-5gb-psb-badge"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[var(--color-back-card)] border border-[var(--color-border)] text-[11px] font-semibold text-[var(--color-text-header)] whitespace-nowrap"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
+            <span>
+              {isRtl
+                ? `دعم ملفات حتى ${bridgeMeta.maxFileSizeGb} GB (PSD / PSB / AI / INDD)`
+                : `Up to ${bridgeMeta.maxFileSizeGb} GB (PSD / PSB / AI / INDD)`}
+            </span>
+          </span>
+
+          <span
+            data-testid="adobe-async-bridge-badge"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-semibold text-emerald-400 whitespace-nowrap"
+          >
+            <Cpu className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isRtl
+                ? "فحص متوازي لا يعلّق فوتوشوب"
+                : "Async Non-Blocking Multi-Window Bridge"}
+            </span>
+          </span>
+
+          {bridgeMeta.smartPsdSeeker && (
+            <span
+              data-testid="adobe-smart-seeker-capability"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#B7A1D9]/12 border border-[#B7A1D9]/30 text-[11px] font-semibold text-[#B7A1D9] whitespace-nowrap"
+            >
+              <Gauge className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isRtl
+                  ? "قارئ ثنائي ذكي (PSD / PSB)"
+                  : "Smart Binary PSD/PSB Seeker"}
+              </span>
+            </span>
+          )}
+
+          {bridgeMeta.scanningCount > 0 && (
+            <span
+              data-testid="adobe-scanning-count-badge"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/12 border border-amber-500/30 text-[11px] font-semibold text-amber-300 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+              <span>
+                {isRtl
+                  ? `جاري فحص ${bridgeMeta.scanningCount} ملفات بالخلفية...`
+                  : `Scanning ${bridgeMeta.scanningCount} document(s) in background...`}
+              </span>
+            </span>
+          )}
         </div>
 
         {/* Live Detected Adobe Documents (Multi-Document Full Inspector) */}
@@ -889,22 +1037,22 @@ export default function AdobeBridgeView({
               <CheckCircle2 className="w-4 h-4 text-[var(--color-action)] shrink-0" />
               <span>
                 {isRtl
-                  ? "المراقب الذكي يعمل في الخلفية: افتح أي ملف .PSD أو .AI أو .INDD في برامج أدوبي وسيظهر هنا مع قائمة كاملة بخطوطه للتفعيل والتحميل بنقرة واحدة."
-                  : "Live monitor active: open any .PSD, .AI, or .INDD document in Adobe CC and all open documents will appear here with full font resolution."}
+                  ? `المراقب الذكي يعمل في الخلفية دون تعليق: افتح أي ملف .PSD أو .PSB أو .AI أو .INDD (حتى ${bridgeMeta.maxFileSizeGb} GB) في برامج أدوبي وسيظهر هنا مع قائمة كاملة بخطوطه للتفعيل والتحميل بنقرة واحدة.`
+                  : `Async live monitor active: open any .PSD, .PSB, .AI, or .INDD document (up to ${bridgeMeta.maxFileSizeGb} GB) in Adobe CC and all open windows will appear here with instant font resolution.`}
               </span>
             </div>
           )}
         </div>
 
-        {/* Manual Design File Scanner (PSD / AI / INDD) */}
+        {/* Manual Design File Scanner (PSD / PSB / AI / INDD) */}
         <div className="space-y-4">
           <h2 className="text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider flex items-center gap-2">
             <FileSearch className="w-4 h-4 text-[var(--color-action)]" />
             <span>
               {t.scanDesignFile ||
                 (isRtl
-                  ? "فحص ملف تصميم"
-                  : "Inspect Design File (PSD, AI, INDD, PDF)")}
+                  ? "فحص ملف تصميم (PSD, PSB, AI, INDD, PDF)"
+                  : "Inspect Design File (PSD, PSB, AI, INDD, PDF)")}
             </span>
           </h2>
 
@@ -916,8 +1064,8 @@ export default function AdobeBridgeView({
                 type="text"
                 placeholder={
                   isRtl
-                    ? "مسار ملف التصميم أو اضغط تصفح بالماوس..."
-                    : "File path or click browse..."
+                    ? "مسار ملف .PSD / .PSB / .AI / .INDD (حتى 5 GB) أو اضغط تصفح..."
+                    : "Path to .PSD / .PSB / .AI / .INDD (up to 5 GB) or click browse..."
                 }
                 value={filePath}
                 onChange={(e: any) => setFilePath(e.target.value)}
@@ -954,10 +1102,43 @@ export default function AdobeBridgeView({
               {inspectResult.success ? (
                 <>
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--color-border)] pb-3 gap-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-[var(--color-text-header)]">
-                        {inspectResult.fileName}
-                      </h3>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-[var(--color-text-header)] truncate">
+                          {inspectResult.fileName}
+                        </h3>
+                        {inspectResult.scanMs != null && (
+                          <span
+                            data-testid="adobe-scan-speed-badge"
+                            dir="ltr"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-[10px] font-mono font-bold tabular-nums text-emerald-400 whitespace-nowrap"
+                          >
+                            <Zap className="w-2.5 h-2.5 shrink-0" />
+                            <span>{`${inspectResult.scanMs} ms`}</span>
+                          </span>
+                        )}
+                        {isSmartSeekerMethod(inspectResult.scanMethod) && (
+                          <span
+                            data-testid="adobe-smart-seeker-badge"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#B7A1D9]/15 border border-[#B7A1D9]/30 text-[10px] font-bold text-[#B7A1D9] whitespace-nowrap"
+                          >
+                            <Gauge className="w-2.5 h-2.5 shrink-0" />
+                            <span>
+                              {isRtl
+                                ? "القارئ الذكي (Smart Seeker)"
+                                : "Smart Binary Seeker"}
+                            </span>
+                          </span>
+                        )}
+                        {inspectResult.fileSizeBytes ? (
+                          <span
+                            dir="ltr"
+                            className="px-2 py-0.5 rounded-full bg-[var(--color-control)] border border-[var(--color-border)] text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] whitespace-nowrap"
+                          >
+                            {formatDesignFileSize(inspectResult.fileSizeBytes)}
+                          </span>
+                        ) : null}
+                      </div>
                       <span className="text-[11px] text-[var(--color-text-muted)] font-mono">
                         {isRtl
                           ? `تم اكتشاف ${inspectResult.totalDetected || 0} خطاً مستخدماً في التصميم`

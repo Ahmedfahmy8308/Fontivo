@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.1] - 2026-12-24
+
+### Added & Improved
+- **Real-Time Multi-GPU Telemetry (DXGI + Windows PDH) & Background Sampler (`telemetry.rs`, `types.rs`, `SystemHealthView.tsx`)**:
+  - Replaced legacy single-display GPU heuristics and synthetic process CPU formulas with a singleton 1000ms background telemetry sampler (`RwLock<TelemetrySnapshot>`) serving `/api/system/resources` and `/api/system/ram-status` in `< 1ms` with zero UI polling stalls.
+  - Enumerates **all hardware GPUs** via Win32 DXGI (`IDXGIFactory1::EnumAdapters1`, `IDXGIAdapter3::QueryVideoMemoryInfo`) combined with live Windows PDH counters (`\GPU Engine(*)\Utilization Percentage`, `\GPU Adapter Memory(*)\Dedicated Usage` & `Shared Usage`), displaying both Integrated (Intel/AMD) and Discrete (NVIDIA/AMD) GPUs side by side with genuine utilization %, dedicated VRAM, and shared VRAM.
+  - Reports live **Fontivo Engine (`Fontivo.exe`) + WebView2 (`msedgewebview2.exe` descendant tree)** RAM breakdown (`engineRamMb`, `webviewRamMb`, `processRamMb`) and true per-process CPU% deltas across ticks.
+  - Stopped polling `/api/system/health` every 2 seconds (now cached for 30s with `?force=true` bypass and auto-invalidation on clean/uninstall/restore/rebuild).
+- **Async Multi-Threaded 5 GB Adobe Bridge & Smart Binary PSD/PSB Seeker (`adobe_scanner.rs`, `adobe_listener.rs`, `routes/adobe.rs`, `security.rs`)**:
+  - Raised local design file support from 2 GB to **5 GB** and added end-to-end **`.psb` (Photoshop Large Document Format)** support across inspection, workspaces, native file dialogs, and live Adobe window monitoring.
+  - Added a **Smart Binary PSD/PSB Section Seeker** (`extract_psd_psb_fonts_smart`) that seeks directly past Color Mode Data, non-XMP Image Resources, Channel Image Data, and Composite Pixels in `O(1)` (skipping `>99.7%` of huge PSD/PSB files and scanning 100+ MB files in milliseconds with zero disk contention).
+  - Upgraded the port `27715` Adobe Bridge & window monitor to a bounded multi-threaded worker pool with a **2.5-second Save Debounce**, zero `AppState` lock holding during disk I/O or scanning, and a pure-Rust MS-SHLLINK (`.lnk`) binary parser eliminating all PowerShell child processes.
+- **Essential Designer ~800 Fonts Catalog & One-Click Installer (`protected.rs`, `routes/essential_fonts.rs`, `WindowsFontsView.tsx`)**:
+  - Curated **139 lightweight Essential Designer families (~800 fonts)** across 5 selectable categories (`UI/UX & Frontend`, `Graphic Design & Branding`, `Motion Graphics & Video`, `Arabic Design & Typography`, `Monospace & Tech HUD`) to help Windows workstations reach the ideal ~1,000-font balance (`~200 Windows Core + ~800 Essential Design`).
+  - Added `GET /api/system/essential-designer` and `POST /api/system/essential-designer/install` with parallel local sourcing + Google Fonts downloading, live batch progress tracking (`downloading` -> `installing`), cancellation, and single-UAC System or zero-UAC User installation.
+- **Parallel Cached Storage Breakdown (`routes/system.rs`, `SettingsView.tsx`)**:
+  - Parallelized `/api/system/storage` directory scanning with `std::thread::scope` + 30-second cache (`?force=true` refresh + scan latency badge), adding dedicated `Updates` and `Downloads` buckets plus live `appVersion` reporting.
+
+---
+
 ## [1.2.0] - 2026-12-24
 
 ### Added & Improved

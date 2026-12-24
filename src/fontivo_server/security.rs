@@ -576,7 +576,7 @@ pub fn validate_font_magic_bytes(bytes: &[u8]) -> Result<(), SecurityError> {
     Ok(())
 }
 
-/// Validates design file bytes (PSD, AI, INDD, PDF, EPS, SVG) before parsing:
+/// Validates design file bytes (PSD, PSB, AI, INDD, PDF, EPS, SVG) before parsing:
 /// - Verifies byte length does not exceed MAX_DESIGN_FILE_SIZE_BYTES
 /// - Checks extension against allowed list
 /// - Verifies authentic magic bytes / binary signatures
@@ -594,7 +594,7 @@ pub fn validate_design_bytes(file_name: &str, bytes: &[u8]) -> Result<(), Securi
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let allowed_exts = ["psd", "ai", "indd", "pdf", "eps", "svg"];
+    let allowed_exts = ["psd", "psb", "ai", "indd", "pdf", "eps", "svg"];
     if !allowed_exts.contains(&ext.as_str()) {
         return Err(SecurityError::InvalidFileSignature(format!(
             "Unsupported design file extension: '.{}'",
@@ -679,11 +679,11 @@ fn validate_design_header_for_ext(ext: &str, h: &[u8]) -> Result<(), SecurityErr
     Ok(())
 }
 
-/// Maximum allowed local disk design file size (2 GB — scanned via streaming 8 MB chunks)
-pub const MAX_LOCAL_DESIGN_FILE_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum allowed local disk design file size (5 GB — scanned via smart PSD/PSB binary seeker or streaming 8 MB chunks)
+pub const MAX_LOCAL_DESIGN_FILE_SIZE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 /// Validates design file (PSD, PSB, AI, INDD, PDF, EPS, SVG) before parsing:
-/// - Verifies file exists and does not exceed MAX_LOCAL_DESIGN_FILE_SIZE_BYTES (2 GB)
+/// - Verifies file exists and does not exceed MAX_LOCAL_DESIGN_FILE_SIZE_BYTES (5 GB)
 /// - Checks extension against allowed list
 /// - Verifies authentic magic bytes / binary signatures
 pub fn validate_design_file(path: &Path) -> Result<(), SecurityError> {

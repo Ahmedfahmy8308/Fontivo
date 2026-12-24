@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Activity,
   ShieldCheck,
@@ -18,15 +18,273 @@ import {
   Clock,
 } from "lucide-react";
 import { ConfirmDialog } from "../common";
-import { ProcessResourceInfo, RamData } from "../../types/system";
+import {
+  GpuTelemetryItem,
+  ProcessResourceInfo,
+  RamData,
+} from "../../types/system";
 import { safeFetchJson } from "../../utils/safeFetch";
 import { upsertLiveOperation } from "../../utils/operationsBus";
 
-export const RAM_POLL_INTERVAL_MS = 2000;
+export const RAM_POLL_INTERVAL_MS = 1500;
+export const TELEMETRY_POLL_INTERVAL_MS = 1500;
 
 export function formatMbToGb(mb?: number | null): string {
   if (mb == null || !Number.isFinite(mb) || mb <= 0) return "—";
   return `${(mb / 1024).toFixed(1)} GB`;
+}
+
+export function normalizeGpuTelemetry(
+  rawList: any,
+  fallback?: {
+    gpuName?: string;
+    gpuPercent?: number;
+    vramUsedMb?: number;
+    vramTotalMb?: number;
+  },
+): GpuTelemetryItem[] {
+  if (Array.isArray(rawList) && rawList.length > 0) {
+    return rawList
+      .filter((g) => g && typeof g === "object")
+      .map((g: any) => {
+        const name = String(g.name ?? g.gpuName ?? "GPU").trim() || "GPU";
+        const lowerName = name.toLowerCase();
+        const inferredDiscrete =
+          typeof g.isDiscrete === "boolean"
+            ? g.isDiscrete
+            : typeof g.is_discrete === "boolean"
+              ? g.is_discrete
+              : /nvidia|geforce|rtx|gtx|quadro|radeon rx|arc a\d/i.test(
+                  lowerName,
+                );
+        const usageRaw = Number(
+          g.usagePercent ?? g.usage_percent ?? g.gpuPercent ?? 0,
+        );
+        const vramUsedRaw = Number(g.vramUsedMb ?? g.vram_used_mb ?? 0);
+        const vramTotalRaw = Number(g.vramTotalMb ?? g.vram_total_mb ?? 0);
+        const sharedRaw = g.sharedVramMb ?? g.shared_vram_mb;
+        return {
+          name,
+          vendor: g.vendor ? String(g.vendor) : undefined,
+          luid: g.luid ? String(g.luid) : undefined,
+          isDiscrete: inferredDiscrete,
+          usagePercent: Math.min(
+            100,
+            Math.max(0, Math.round(Number.isFinite(usageRaw) ? usageRaw : 0)),
+          ),
+          vramUsedMb:
+            Number.isFinite(vramUsedRaw) && vramUsedRaw >= 0
+              ? Math.round(vramUsedRaw)
+              : 0,
+          vramTotalMb:
+            Number.isFinite(vramTotalRaw) && vramTotalRaw >= 0
+              ? Math.round(vramTotalRaw)
+              : 0,
+          sharedVramMb:
+            sharedRaw != null && Number.isFinite(Number(sharedRaw))
+              ? Math.round(Number(sharedRaw))
+              : undefined,
+          telemetrySource:
+            g.telemetrySource ?? g.telemetry_source ?? undefined,
+        };
+      });
+  }
+
+  if (fallback?.gpuName && fallback.gpuName.trim()) {
+    const lowerName = fallback.gpuName.toLowerCase();
+    return [
+      {
+        name: fallback.gpuName.trim(),
+        isDiscrete: /nvidia|geforce|rtx|gtx|quadro|radeon rx|arc a\d/i.test(
+          lowerName,
+        ),
+        usagePercent: Math.min(
+          100,
+          Math.max(0, Math.round(Number(fallback.gpuPercent ?? 0))),
+        ),
+        vramUsedMb: Math.max(0, Math.round(Number(fallback.vramUsedMb ?? 0))),
+        vramTotalMb: Math.max(0, Math.round(Number(fallback.vramTotalMb ?? 0))),
+      },
+    ];
+  }
+
+  return [];
+}
+
+export function normalizeResourcesPayload(
+  merged: any,
+  prev: RamData = {},
+): RamData {
+  const totalMb = Number(
+    merged?.systemTotalMb ??
+      merged?.system_total_mb ??
+      merged?.totalRamMb ??
+      merged?.total_ram_mb ??
+      merged?.totalMb ??
+      0,
+  );
+  const usedMb = Number(
+    merged?.systemUsedMb ??
+      merged?.system_used_mb ??
+      merged?.usedRamMb ??
+      merged?.used_ram_mb ??
+      merged?.usedMb ??
+      0,
+  );
+  const availMb = Number(
+    merged?.systemAvailableMb ??
+      merged?.systemAvailMb ??
+      merged?.system_avail_mb ??
+      merged?.availableMb ??
+      merged?.availRamMb ??
+      merged?.avail_ram_mb ??
+      (totalMb > 0 ? Math.max(0, totalMb - usedMb) : 0),
+  );
+  const computedPercent =
+    merged?.systemPercent ??
+    merged?.system_percent ??
+    merged?.ramPercent ??
+    merged?.memoryLoad ??
+    (totalMb > 0 ? Math.round((usedMb / totalMb) * 100) : 0);
+
+  const rawProcs: any[] = Array.isArray(merged?.topProcesses)
+    ? merged.topProcesses
+    : Array.isArray(merged?.top_processes)
+      ? merged.top_processes
+      : [];
+
+  const normalizedProcs: ProcessResourceInfo[] = rawProcs
+    .slice(0, 5)
+    .map((p: any) => ({
+      name: String(p.name ?? p.processName ?? "Unknown"),
+      pid: Number(p.pid ?? 0),
+      ramMb: Math.round(Number(p.ramMb ?? p.ram_mb ?? p.memoryMb ?? 0)),
+      cpuPercent: Number(Number(p.cpuPercent ?? p.cpu_percent ?? 0).toFixed(1)),
+      status: p.status || "Running",
+    }));
+
+  const rawEngineRam =
+    merged?.engineRamMb ?? merged?.engine_ram_mb ?? prev.engineRamMb;
+  const rawWebviewRam =
+    merged?.webviewRamMb ?? merged?.webview_ram_mb ?? prev.webviewRamMb;
+  const engineRamMb =
+    rawEngineRam != null && Number.isFinite(Number(rawEngineRam))
+      ? Math.max(0, Number(rawEngineRam))
+      : undefined;
+  const webviewRamMb =
+    rawWebviewRam != null && Number.isFinite(Number(rawWebviewRam))
+      ? Math.max(0, Number(rawWebviewRam))
+      : undefined;
+
+  const explicitProcessRam =
+    merged?.processRamMb ??
+    merged?.process_ram_mb ??
+    merged?.ramMb ??
+    merged?.ram_mb;
+  const processRamMb =
+    explicitProcessRam != null && Number.isFinite(Number(explicitProcessRam))
+      ? Number(explicitProcessRam)
+      : engineRamMb != null || webviewRamMb != null
+        ? (engineRamMb ?? 0) + (webviewRamMb ?? 0)
+        : Number(prev.processRamMb ?? 0);
+
+  const gpuName = String(
+    merged?.gpuName ?? merged?.gpu_name ?? prev.gpuName ?? "",
+  );
+  const gpuPercent = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round(
+        Number(merged?.gpuPercent ?? merged?.gpu_percent ?? prev.gpuPercent ?? 0),
+      ),
+    ),
+  );
+  const vramUsedMb = Number(
+    merged?.vramUsedMb ?? merged?.vram_used_mb ?? prev.vramUsedMb ?? 0,
+  );
+  const vramTotalMb = Number(
+    merged?.vramTotalMb ?? merged?.vram_total_mb ?? prev.vramTotalMb ?? 0,
+  );
+
+  const normalizedGpus = normalizeGpuTelemetry(
+    merged?.gpus ?? merged?.gpuAdapters ?? prev.gpus,
+    { gpuName, gpuPercent, vramUsedMb, vramTotalMb },
+  );
+  const primaryGpu =
+    normalizedGpus.find((g) => g.isDiscrete) || normalizedGpus[0];
+
+  const sampledAtRaw = merged?.sampledAtMs ?? merged?.sampled_at_ms;
+  const sampledAtMs =
+    sampledAtRaw != null && Number.isFinite(Number(sampledAtRaw))
+      ? Number(sampledAtRaw)
+      : prev.sampledAtMs;
+  const isRealTime =
+    typeof merged?.isRealTime === "boolean"
+      ? merged.isRealTime
+      : typeof merged?.is_real_time === "boolean"
+        ? merged.is_real_time
+        : prev.isRealTime ?? true;
+
+  return {
+    ...prev,
+    ...merged,
+    processRamMb,
+    ramMb: Number(merged?.ramMb ?? merged?.ram_mb ?? processRamMb),
+    engineRamMb,
+    webviewRamMb,
+    systemUsedMb: usedMb || prev.systemUsedMb || 0,
+    systemTotalMb: totalMb || prev.systemTotalMb || 0,
+    systemAvailMb: availMb,
+    systemCachedMb: Number(
+      merged?.systemCachedMb ??
+        merged?.system_cached_mb ??
+        prev.systemCachedMb ??
+        0,
+    ),
+    systemPercent: Math.min(
+      100,
+      Math.max(0, Math.round(Number(computedPercent))),
+    ),
+    cpuPercent: Math.min(
+      100,
+      Math.max(
+        0,
+        Math.round(
+          Number(merged?.cpuPercent ?? merged?.cpu_percent ?? prev.cpuPercent ?? 0),
+        ),
+      ),
+    ),
+    cpuCores: Number(merged?.cpuCores ?? merged?.cpu_cores ?? prev.cpuCores ?? 0),
+    cpuModel: String(merged?.cpuModel ?? merged?.cpu_model ?? prev.cpuModel ?? ""),
+    gpuName: gpuName || primaryGpu?.name || "",
+    gpuPercent:
+      merged?.gpuPercent != null || merged?.gpu_percent != null
+        ? gpuPercent
+        : (primaryGpu?.usagePercent ?? gpuPercent),
+    vramUsedMb:
+      merged?.vramUsedMb != null || merged?.vram_used_mb != null
+        ? vramUsedMb
+        : (primaryGpu?.vramUsedMb ?? vramUsedMb),
+    vramTotalMb:
+      merged?.vramTotalMb != null || merged?.vram_total_mb != null
+        ? vramTotalMb
+        : (primaryGpu?.vramTotalMb ?? vramTotalMb),
+    gpus: normalizedGpus,
+    sampledAtMs,
+    isRealTime,
+    gdiHandlesCount: Number(
+      merged?.gdiHandlesCount ??
+        merged?.gdi_handles_count ??
+        prev.gdiHandlesCount ??
+        0,
+    ),
+    fontCacheMb: Number(
+      merged?.fontCacheMb ?? merged?.font_cache_mb ?? prev.fontCacheMb ?? 0,
+    ),
+    topProcesses:
+      normalizedProcs.length > 0 ? normalizedProcs : (prev.topProcesses ?? []),
+  };
 }
 
 export function filterFontivoRamFonts(fonts: any[]): any[] {
@@ -63,31 +321,44 @@ export default function SystemHealthView({
   onRefreshStats,
   t = {},
   isRtl = false,
+  initialRamData = null,
+  initialHealthData = null,
 }: any) {
-  const [healthData, setHealthData] = useState<any>(null);
-  const [ramData, setRamData] = useState<RamData>({
-    processRamMb: 0,
-    ramMb: 0,
-    systemUsedMb: 0,
-    systemTotalMb: 0,
-    systemCachedMb: 0,
-    systemPercent: 0,
-    cpuPercent: 0,
-    cpuCores: 0,
-    cpuModel: "",
-    gpuName: "",
-    gpuPercent: 0,
-    vramUsedMb: 0,
-    vramTotalMb: 0,
-    gdiHandlesCount: 0,
-    fontCacheMb: 0,
-    topProcesses: [],
-  });
-  const [hasLoadedTelemetry, setHasLoadedTelemetry] = useState(false);
+  const [healthData, setHealthData] = useState<any>(initialHealthData);
+  const [ramData, setRamData] = useState<RamData>(() =>
+    initialRamData
+      ? normalizeResourcesPayload(initialRamData)
+      : {
+          processRamMb: 0,
+          ramMb: 0,
+          engineRamMb: undefined,
+          webviewRamMb: undefined,
+          systemUsedMb: 0,
+          systemTotalMb: 0,
+          systemCachedMb: 0,
+          systemPercent: 0,
+          cpuPercent: 0,
+          cpuCores: 0,
+          cpuModel: "",
+          gpuName: "",
+          gpuPercent: 0,
+          vramUsedMb: 0,
+          vramTotalMb: 0,
+          gpus: [],
+          isRealTime: true,
+          gdiHandlesCount: 0,
+          fontCacheMb: 0,
+          topProcesses: [],
+        },
+  );
+  const [hasLoadedTelemetry, setHasLoadedTelemetry] = useState(
+    Boolean(initialRamData),
+  );
   const [activeFonts, setActiveFonts] = useState<any[]>([]);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [loading, setLoading] = useState(false);
+  const telemetryInFlightRef = useRef(false);
 
   const [cleaningRegistry, setCleaningRegistry] = useState(false);
   const [optimizingRam, setOptimizingRam] = useState(false);
@@ -105,180 +376,23 @@ export default function SystemHealthView({
     text: string;
   } | null>(null);
 
-  const fetchAll = useCallback(async () => {
-    setLoading(true);
+  const fetchHealthReport = useCallback(async (force = false) => {
     try {
-      const [healthRes, ramStatus, resData] = await Promise.all([
-        safeFetchJson<any>("/api/system/health", {
-          timeoutMs: 4000,
-          cache: "no-store",
-        }),
-        safeFetchJson<any>("/api/system/ram-status", {
-          timeoutMs: 4000,
-          cache: "no-store",
-        }),
-        safeFetchJson<any>("/api/system/resources", {
-          timeoutMs: 4000,
-          cache: "no-store",
-        }),
-      ]);
-
+      const endpoint = force
+        ? "/api/system/health?force=true"
+        : "/api/system/health";
+      const healthRes = await safeFetchJson<any>(endpoint, {
+        timeoutMs: 6000,
+        cache: "no-store",
+      });
       if (healthRes) setHealthData(healthRes);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
 
-      const merged = { ...(ramStatus || {}), ...(resData || {}) };
-      if (Object.keys(merged).length > 0) {
-        const totalMb = Number(
-          merged.systemTotalMb ??
-            merged.system_total_mb ??
-            merged.totalRamMb ??
-            merged.total_ram_mb ??
-            merged.totalMb ??
-            0,
-        );
-        const usedMb = Number(
-          merged.systemUsedMb ??
-            merged.system_used_mb ??
-            merged.usedRamMb ??
-            merged.used_ram_mb ??
-            merged.usedMb ??
-            0,
-        );
-        const availMb = Number(
-          merged.systemAvailableMb ??
-            merged.systemAvailMb ??
-            merged.system_avail_mb ??
-            merged.availableMb ??
-            merged.availRamMb ??
-            merged.avail_ram_mb ??
-            (totalMb > 0 ? Math.max(0, totalMb - usedMb) : 0),
-        );
-        const computedPercent =
-          merged.systemPercent ??
-          merged.system_percent ??
-          merged.ramPercent ??
-          merged.memoryLoad ??
-          (totalMb > 0 ? Math.round((usedMb / totalMb) * 100) : 0);
-
-        const rawProcs: any[] = Array.isArray(merged.topProcesses)
-          ? merged.topProcesses
-          : Array.isArray(merged.top_processes)
-            ? merged.top_processes
-            : [];
-
-        const normalizedProcs: ProcessResourceInfo[] = rawProcs
-          .slice(0, 5)
-          .map((p: any) => ({
-            name: String(p.name ?? p.processName ?? "Unknown"),
-            pid: Number(p.pid ?? 0),
-            ramMb: Math.round(Number(p.ramMb ?? p.ram_mb ?? p.memoryMb ?? 0)),
-            cpuPercent: Number(
-              Number(p.cpuPercent ?? p.cpu_percent ?? 0).toFixed(1),
-            ),
-            status: p.status || "Running",
-          }));
-
-        setRamData((prev) => ({
-          ...prev,
-          ...merged,
-          processRamMb: Number(
-            merged.processRamMb ??
-              merged.process_ram_mb ??
-              merged.ramMb ??
-              merged.ram_mb ??
-              prev.processRamMb ??
-              0,
-          ),
-          ramMb: Number(
-            merged.ramMb ??
-              merged.ram_mb ??
-              merged.processRamMb ??
-              prev.ramMb ??
-              0,
-          ),
-          systemUsedMb: usedMb || prev.systemUsedMb || 0,
-          systemTotalMb: totalMb || prev.systemTotalMb || 0,
-          systemAvailMb: availMb,
-          systemCachedMb: Number(
-            merged.systemCachedMb ??
-              merged.system_cached_mb ??
-              prev.systemCachedMb ??
-              0,
-          ),
-          systemPercent: Math.min(
-            100,
-            Math.max(0, Math.round(Number(computedPercent))),
-          ),
-          cpuPercent: Math.min(
-            100,
-            Math.max(
-              0,
-              Math.round(
-                Number(
-                  merged.cpuPercent ??
-                    merged.cpu_percent ??
-                    prev.cpuPercent ??
-                    0,
-                ),
-              ),
-            ),
-          ),
-          cpuCores: Number(
-            merged.cpuCores ?? merged.cpu_cores ?? prev.cpuCores ?? 0,
-          ),
-          cpuModel: String(
-            merged.cpuModel ?? merged.cpu_model ?? prev.cpuModel ?? "",
-          ),
-          gpuName: String(
-            merged.gpuName ?? merged.gpu_name ?? prev.gpuName ?? "",
-          ),
-          gpuPercent: Math.min(
-            100,
-            Math.max(
-              0,
-              Math.round(
-                Number(
-                  merged.gpuPercent ??
-                    merged.gpu_percent ??
-                    prev.gpuPercent ??
-                    0,
-                ),
-              ),
-            ),
-          ),
-          vramUsedMb: Number(
-            merged.vramUsedMb ?? merged.vram_used_mb ?? prev.vramUsedMb ?? 0,
-          ),
-          vramTotalMb: Number(
-            merged.vramTotalMb ?? merged.vram_total_mb ?? prev.vramTotalMb ?? 0,
-          ),
-          gdiHandlesCount: Number(
-            merged.gdiHandlesCount ??
-              merged.gdi_handles_count ??
-              prev.gdiHandlesCount ??
-              0,
-          ),
-          fontCacheMb: Number(
-            merged.fontCacheMb ?? merged.font_cache_mb ?? prev.fontCacheMb ?? 0,
-          ),
-          topProcesses:
-            normalizedProcs.length > 0 ? normalizedProcs : prev.topProcesses,
-        }));
-        setHasLoadedTelemetry(true);
-        setLastUpdated(
-          new Date().toLocaleTimeString(isRtl ? "ar-EG" : "en-US", {
-            hour12: false,
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-          }),
-        );
-
-        if (Array.isArray(merged.activeFonts)) {
-          setActiveFonts(filterFontivoRamFonts(merged.activeFonts));
-          return;
-        }
-      }
-
+  const fetchActiveRamFonts = useCallback(async () => {
+    try {
       let fontsList = await safeFetchJson<any>("/api/system/ram-fonts", {
         timeoutMs: 4000,
         cache: "no-store",
@@ -299,17 +413,74 @@ export default function SystemHealthView({
       }
     } catch (e) {
       console.error(e);
+    }
+  }, []);
+
+  const fetchResourcesTelemetry = useCallback(async () => {
+    if (telemetryInFlightRef.current) return;
+    telemetryInFlightRef.current = true;
+    try {
+      const resData = await safeFetchJson<any>("/api/system/resources", {
+        timeoutMs: 3500,
+        cache: "no-store",
+      });
+
+      if (resData && typeof resData === "object") {
+        setRamData((prev) => normalizeResourcesPayload(resData, prev));
+        setHasLoadedTelemetry(true);
+        const tsDate =
+          typeof resData.sampledAtMs === "number" && resData.sampledAtMs > 0
+            ? new Date(resData.sampledAtMs)
+            : new Date();
+        setLastUpdated(
+          tsDate.toLocaleTimeString(isRtl ? "ar-EG" : "en-US", {
+            hour12: false,
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+        );
+
+        if (Array.isArray(resData.activeFonts)) {
+          setActiveFonts(filterFontivoRamFonts(resData.activeFonts));
+        }
+      }
+    } catch (e) {
+      console.error(e);
     } finally {
-      setLoading(false);
+      telemetryInFlightRef.current = false;
     }
   }, [isRtl]);
 
+  const handleManualRefresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      await Promise.all([
+        fetchHealthReport(true),
+        fetchResourcesTelemetry(),
+        fetchActiveRamFonts(),
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchHealthReport, fetchResourcesTelemetry, fetchActiveRamFonts]);
+
+  // Load heavy /api/system/health and active RAM fonts ONCE on mount (never polled every 1.5s!)
   useEffect(() => {
-    fetchAll();
+    fetchHealthReport(false);
+    fetchActiveRamFonts();
+  }, [fetchHealthReport, fetchActiveRamFonts]);
+
+  // Poll ONLY instant cached /api/system/resources every 1500ms with in-flight guard
+  useEffect(() => {
+    fetchResourcesTelemetry();
     if (!autoRefresh) return;
-    const interval = setInterval(fetchAll, RAM_POLL_INTERVAL_MS);
+    const interval = setInterval(
+      fetchResourcesTelemetry,
+      TELEMETRY_POLL_INTERVAL_MS,
+    );
     return () => clearInterval(interval);
-  }, [autoRefresh, fetchAll]);
+  }, [autoRefresh, fetchResourcesTelemetry]);
 
   const handleTrimSingleProcess = async (proc: ProcessResourceInfo) => {
     setTrimmingPid(proc.pid);
@@ -347,7 +518,7 @@ export default function SystemHealthView({
           ? `تم تقليص الذاكرة الخاملة لـ "${proc.name}" وتحرير ${freedMb} MB.`
           : `Trimmed idle memory for "${proc.name}" (${freedMb} MB freed).`,
       });
-      await fetchAll();
+      await fetchResourcesTelemetry();
     } catch (e: any) {
       setFeedback({
         type: "error",
@@ -395,7 +566,7 @@ export default function SystemHealthView({
           ? `تم تفريغ الذاكرة الخاملة بحذر وتحرير ${stats.freedMb} MB (${stats.beforeMb} MB ← ${stats.afterMb} MB) عبر ${stats.processesTrimmed} عملية.`
           : `Safely trimmed RAM! Freed ${stats.freedMb} MB (${stats.beforeMb} MB → ${stats.afterMb} MB) across ${stats.processesTrimmed} processes.`,
       });
-      await fetchAll();
+      await Promise.all([fetchResourcesTelemetry(), fetchActiveRamFonts()]);
       if (onRefreshStats) onRefreshStats();
     } catch (e: any) {
       upsertLiveOperation({
@@ -459,7 +630,7 @@ export default function SystemHealthView({
           ? `تم إلغاء تفعيل خطوط الرام المؤقتة وتحرير ${stats.freedMb} MB من الذاكرة.`
           : `Unloaded all RAM fonts and freed ${stats.freedMb} MB of memory.`,
       });
-      await fetchAll();
+      await Promise.all([fetchResourcesTelemetry(), fetchActiveRamFonts()]);
       if (onRefreshStats) onRefreshStats();
     } catch (e: any) {
       setFeedback({ type: "error", text: e?.message || "Error purging RAM" });
@@ -501,10 +672,10 @@ export default function SystemHealthView({
       setFeedback({
         type: "success",
         text: isRtl
-          ? `تم تنظيف ${data?.cleaned ?? 0} قيداً غير صالح من ريجستري ويندوز.`
-          : `Cleaned ${data?.cleaned ?? 0} orphaned font entries from Windows Registry.`,
+          ? `تم تنظيف ${data?.cleanedCount ?? data?.cleaned ?? 0} قيداً غير صالح من ريجستري ويندوز.`
+          : `Cleaned ${data?.cleanedCount ?? data?.cleaned ?? 0} orphaned font entries from Windows Registry.`,
       });
-      await fetchAll();
+      await fetchHealthReport(true);
       if (onRefreshStats) onRefreshStats();
     } catch (e: any) {
       setFeedback({
@@ -529,7 +700,7 @@ export default function SystemHealthView({
           data?.message ||
           (isRtl ? "تمت إعادة بناء كاش الخطوط" : "Windows font cache rebuilt"),
       });
-      await fetchAll();
+      await fetchHealthReport(true);
     } catch (e: any) {
       setFeedback({
         type: "error",
@@ -558,7 +729,7 @@ export default function SystemHealthView({
             ? "تمت استعادة خطوط ويندوز الافتراضية مع حفظ نسخة احتياطية."
             : "Restored default Windows fonts with automatic backup."),
       });
-      await fetchAll();
+      await Promise.all([fetchHealthReport(true), fetchResourcesTelemetry()]);
       if (onRefreshStats) onRefreshStats();
     } catch (e: any) {
       setFeedback({
@@ -588,6 +759,25 @@ export default function SystemHealthView({
     (ramData as any).systemAvailMb ??
       Math.max(0, (ramData.systemTotalMb || 0) - (ramData.systemUsedMb || 0)),
   );
+  const detectedGpus = normalizeGpuTelemetry(ramData.gpus, {
+    gpuName: ramData.gpuName,
+    gpuPercent: ramData.gpuPercent,
+    vramUsedMb: ramData.vramUsedMb,
+    vramTotalMb: ramData.vramTotalMb,
+  });
+  const primaryGpu =
+    detectedGpus.find((g) => g.isDiscrete) || detectedGpus[0] || null;
+  const totalProcessRamMb = Math.round(
+    ramData.processRamMb ?? ramData.ramMb ?? 0,
+  );
+  const engineRamMb = Math.round(
+    ramData.engineRamMb ??
+      (ramData.webviewRamMb != null
+        ? Math.max(0, totalProcessRamMb - ramData.webviewRamMb)
+        : totalProcessRamMb),
+  );
+  const webviewRamMb = Math.round(ramData.webviewRamMb ?? 0);
+  const isLiveRealTime = autoRefresh && ramData.isRealTime !== false;
 
   return (
     <div
@@ -629,29 +819,34 @@ export default function SystemHealthView({
               data-testid="ram-live-toggle"
               className={`h-9 px-3 rounded-xl text-xs font-semibold border flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                 autoRefresh
-                  ? "bg-[var(--color-action)]/12 text-[var(--color-action)] border-[var(--color-action)]/35"
+                  ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/35"
                   : "bg-[var(--color-control)] text-[var(--color-text-muted)] border-[var(--color-border)]"
               }`}
             >
               {autoRefresh ? (
-                <Pause className="w-3.5 h-3.5 shrink-0" />
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                </span>
               ) : (
                 <Play className="w-3.5 h-3.5 shrink-0" />
               )}
               <span>
                 {autoRefresh
                   ? isRtl
-                    ? "مراقبة حية (2ث)"
-                    : "Live (2s)"
+                    ? "مراقبة حية (1.5ث)"
+                    : "Live (1.5s)"
                   : isRtl
                     ? "متوقف مؤقتاً"
                     : "Paused"}
               </span>
+              {autoRefresh && <Pause className="w-3 h-3 opacity-75 shrink-0" />}
             </button>
 
             <button
-              onClick={fetchAll}
+              onClick={handleManualRefresh}
               disabled={loading}
+              data-testid="system-health-refresh-btn"
               className="h-9 w-9 flex items-center justify-center rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] text-[var(--color-text-header)] border border-[var(--color-border)] transition cursor-pointer shrink-0 disabled:opacity-50"
               title={isRtl ? "تحديث الآن" : "Refresh Now"}
             >
@@ -774,51 +969,114 @@ export default function SystemHealthView({
           </div>
 
           {/* Card 3: GPU / VRAM */}
-          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between">
-              <span>{isRtl ? "معالج الرسوميات" : "GPU / VRAM Usage"}</span>
-              <Monitor className="w-3.5 h-3.5 text-[var(--color-action)]" />
+          <div
+            data-testid="gpu-telemetry-card"
+            className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between"
+          >
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
+              <span className="truncate">
+                {isRtl ? "معالج الرسوميات" : "GPU / VRAM Usage"}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {detectedGpus.length > 1 ? (
+                  <span
+                    data-testid="multi-gpu-count-badge"
+                    className="px-1.5 py-0.5 rounded bg-[var(--color-action)]/15 text-[var(--color-action)] font-mono text-[9px] font-bold whitespace-nowrap"
+                  >
+                    <bdi dir="ltr">{detectedGpus.length}</bdi>{" "}
+                    {isRtl ? "كروت شاشة" : "GPUs"}
+                  </span>
+                ) : primaryGpu ? (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap ${
+                      primaryGpu.isDiscrete
+                        ? "bg-emerald-500/15 text-emerald-400"
+                        : "bg-[#B7A1D9]/15 text-[#B7A1D9]"
+                    }`}
+                  >
+                    {primaryGpu.isDiscrete
+                      ? isRtl
+                        ? "منفصل"
+                        : "Discrete"
+                      : isRtl
+                        ? "مدمج"
+                        : "Integrated"}
+                  </span>
+                ) : null}
+                <Monitor className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
+              </div>
             </div>
-            <div className="flex items-baseline justify-between">
-              <div className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]">
-                {hasLoadedTelemetry ? `${ramData.gpuPercent ?? 0}%` : "—"}
+            <div className="flex items-baseline justify-between gap-2">
+              <div
+                className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]"
+                dir="ltr"
+              >
+                {hasLoadedTelemetry
+                  ? `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`
+                  : "—"}
               </div>
               <div
                 className="text-[11px] font-mono tabular-nums text-[var(--color-text-muted)]"
                 dir="ltr"
               >
-                {ramData.vramTotalMb
-                  ? `${ramData.vramUsedMb || 0} / ${ramData.vramTotalMb} MB`
-                  : "DirectWrite"}
+                {(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0) > 0
+                  ? `${Math.round(primaryGpu?.vramUsedMb ?? ramData.vramUsedMb ?? 0).toLocaleString()} / ${Math.round(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0).toLocaleString()} MB`
+                  : isRtl
+                    ? "تسريع رسومي"
+                    : "DirectWrite"}
               </div>
             </div>
             <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
               <div
                 className="h-full bg-[var(--color-action)] transition-all duration-500"
-                style={{ width: `${ramData.gpuPercent ?? 0}%` }}
+                style={{
+                  width: `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`,
+                }}
               />
             </div>
             <div
               className="text-[10px] text-[var(--color-text-muted)] truncate"
-              title={ramData.gpuName}
+              title={primaryGpu?.name || ramData.gpuName}
             >
-              {ramData.gpuName || "Hardware Rasterizer"}
+              {primaryGpu?.name ||
+                ramData.gpuName ||
+                (isRtl ? "مسرّع الرسوميات" : "Hardware Rasterizer")}
             </div>
           </div>
 
-          {/* Card 4: Fontivo Process RAM */}
-          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between">
+          {/* Card 4: Fontivo Total RAM (Rust Engine + WebView2 UI) */}
+          <div
+            data-testid="fontivo-ram-card"
+            className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between"
+          >
             <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
               <span className="truncate">
-                {isRtl ? "استهلاك محرك Fontivo" : "Fontivo Process RAM"}
+                {isRtl ? "استهلاك محرك Fontivo" : "Fontivo Total RAM"}
               </span>
-              <Gauge className="w-3.5 h-3.5 text-[#B7A1D9] shrink-0" />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isLiveRealTime && (
+                  <span
+                    data-testid="realtime-telemetry-dot"
+                    className="relative flex h-2 w-2 shrink-0"
+                    title={
+                      isRtl
+                        ? "مراقبة فورية مباشرة نشطة"
+                        : "Real-time telemetry active"
+                    }
+                  >
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                  </span>
+                )}
+                <Gauge className="w-3.5 h-3.5 text-[#B7A1D9] shrink-0" />
+              </div>
             </div>
             <div className="flex items-baseline justify-between gap-2">
-              <div className="text-xl font-black font-mono tabular-nums text-[var(--color-action)] whitespace-nowrap">
-                {hasLoadedTelemetry
-                  ? Math.round(ramData.processRamMb || ramData.ramMb || 0)
-                  : "—"}{" "}
+              <div
+                className="text-xl font-black font-mono tabular-nums text-[var(--color-action)] whitespace-nowrap"
+                dir="ltr"
+              >
+                {hasLoadedTelemetry ? totalProcessRamMb : "—"}{" "}
                 <span className="text-xs font-normal text-[var(--color-text-muted)]">
                   MB
                 </span>
@@ -827,17 +1085,131 @@ export default function SystemHealthView({
                 {isRtl ? "خفيف وسريع" : "Lightweight"}
               </span>
             </div>
-            <div className="text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] flex items-center justify-between pt-1">
+            <div
+              data-testid="fontivo-ram-breakdown"
+              className="text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] truncate"
+              title={
+                isRtl
+                  ? `المحرك (Rust): ${engineRamMb} MB • الواجهة (UI): ${webviewRamMb} MB`
+                  : `Engine: ${engineRamMb} MB • UI: ${webviewRamMb} MB`
+              }
+            >
+              {hasLoadedTelemetry ? (
+                isRtl ? (
+                  <>
+                    المحرك (Rust): <bdi dir="ltr">{engineRamMb} MB</bdi> •
+                    الواجهة (UI): <bdi dir="ltr">{webviewRamMb} MB</bdi>
+                  </>
+                ) : (
+                  <span dir="ltr">
+                    Engine: {engineRamMb} MB • UI: {webviewRamMb} MB
+                  </span>
+                )
+              ) : isRtl ? (
+                "جاري قراءة استهلاك المحرك والواجهة..."
+              ) : (
+                "Reading Engine & UI memory..."
+              )}
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-[var(--color-text-dim)] flex items-center justify-between pt-0.5">
               <span>
                 {isRtl ? "مقابض الخطوط:" : "Handles:"}{" "}
-                {ramData.gdiHandlesCount ?? 0}
+                <bdi dir="ltr">{ramData.gdiHandlesCount ?? 0}</bdi>
               </span>
               <span>
-                {totalActiveCount} {isRtl ? "بالرام" : "RAM"}
+                <bdi dir="ltr">{totalActiveCount}</bdi>{" "}
+                {isRtl ? "بالرام" : "RAM"}
               </span>
             </div>
           </div>
         </div>
+
+        {/* Dedicated Multi-GPU Strip when 2+ hardware GPUs are detected (e.g. Integrated + Discrete) */}
+        {detectedGpus.length > 1 && (
+          <div
+            data-testid="multi-gpu-strip"
+            className="grid grid-cols-1 md:grid-cols-2 gap-3"
+          >
+            {detectedGpus.map((gpu, idx) => (
+              <div
+                key={`${gpu.luid || gpu.name}-${idx}`}
+                data-testid={`gpu-adapter-card-${idx}`}
+                className="p-3.5 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-2 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <Monitor
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        gpu.isDiscrete ? "text-emerald-400" : "text-[#B7A1D9]"
+                      }`}
+                    />
+                    <span
+                      className="text-xs font-bold text-[var(--color-text-header)] truncate"
+                      title={gpu.name}
+                    >
+                      {gpu.name}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                        gpu.isDiscrete
+                          ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
+                          : "bg-[#B7A1D9]/12 text-[#B7A1D9] border-[#B7A1D9]/30"
+                      }`}
+                    >
+                      {gpu.isDiscrete
+                        ? isRtl
+                          ? "منفصل"
+                          : "Discrete"
+                        : isRtl
+                          ? "مدمج"
+                          : "Integrated"}
+                    </span>
+                    {gpu.telemetrySource && (
+                      <span
+                        dir="ltr"
+                        className="px-1.5 py-0.5 rounded bg-[var(--color-control)] border border-[var(--color-border)] text-[9px] font-mono uppercase text-[var(--color-text-dim)] whitespace-nowrap"
+                      >
+                        {gpu.telemetrySource}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                  <span
+                    className="text-[var(--color-text-header)] font-bold"
+                    dir="ltr"
+                  >
+                    {gpu.usagePercent}%{" "}
+                    <span className="text-[10px] font-sans font-normal text-[var(--color-text-muted)]">
+                      {isRtl ? "استخدام" : "Load"}
+                    </span>
+                  </span>
+                  <span className="text-[var(--color-text-muted)]" dir="ltr">
+                    {gpu.vramTotalMb > 0
+                      ? `${gpu.vramUsedMb.toLocaleString()} / ${gpu.vramTotalMb.toLocaleString()} MB VRAM`
+                      : `${gpu.vramUsedMb.toLocaleString()} MB VRAM`}
+                    {gpu.sharedVramMb && gpu.sharedVramMb > 0
+                      ? ` · +${gpu.sharedVramMb.toLocaleString()} MB`
+                      : ""}
+                  </span>
+                </div>
+
+                <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-500 ${
+                      gpu.isDiscrete ? "bg-emerald-400" : "bg-[#B7A1D9]"
+                    }`}
+                    style={{ width: `${gpu.usagePercent}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {feedback && (
           <div
@@ -1195,17 +1567,21 @@ export default function SystemHealthView({
                           {font.format || "TTF"}
                         </span>
                         <span className="text-[10px] font-mono text-[var(--color-action)] bg-[var(--color-action)]/10 px-1.5 py-0.5 rounded font-semibold whitespace-nowrap shrink-0">
-                          RAM Active
+                          {isRtl ? "مفعّل بالرام" : "RAM Active"}
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-[var(--color-text-dim)] truncate mt-0.5">
-                        {font.path || "Virtual Memory Handle"}
+                        {font.path ||
+                          (isRtl ? "مقبض ذاكرة افتراضي" : "Virtual Memory Handle")}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                      <span className="text-xs font-mono text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
-                        ~{font.sizeKb || font.memoryKb || 140} KB RAM
+                      <span
+                        className="text-xs font-mono tabular-nums text-[var(--color-text-muted)] whitespace-nowrap shrink-0"
+                        dir="ltr"
+                      >
+                        ~{font.sizeKb || font.memoryKb || 140} KB
                       </span>
                       <button
                         onClick={() => handleUnloadFont(font)}

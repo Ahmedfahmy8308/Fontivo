@@ -1,6 +1,6 @@
 [package]
 name = "Fontivo"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 authors = ["Fontivo Team"]
 description = "Next-Generation Ultra-Fast Open-Source Desktop Font Manager"
@@ -32,6 +32,8 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
@@ -40,6 +42,7 @@ windows = { version = "0.62", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
     "Win32_Foundation",
     "Win32_System_Registry",
     "Win32_Storage_FileSystem",

@@ -5,7 +5,10 @@ import "../setup";
 import AdobeBridgeView, {
   normalizePendingActivations,
   normalizeAdobeFontEntry,
+  normalizeAdobeBridgeMetadata,
+  formatInspectData,
 } from "../../src/components/views/AdobeBridgeView";
+import { isSupportedDesignFile } from "../../src/utils/designDrop";
 
 describe("AdobeBridgeView Component Tests", () => {
   it("renders Adobe CC Bridge container and inspector controls", () => {
@@ -240,5 +243,65 @@ describe("AdobeBridgeView Component Tests", () => {
       googleFamily: "Poppins",
     });
     expect(singleGoogle.status).toBe("google");
+  });
+
+  it("surfaces 5 GB PSD/PSB + Async Non-Blocking Bridge capabilities, scanMs, and Smart Binary Seeker badge", () => {
+    expect(isSupportedDesignFile("billboard-4gb.psb")).toBe(true);
+
+    const meta = normalizeAdobeBridgeMetadata({
+      maxFileSizeGb: 5,
+      supportsPsb: true,
+      smartPsdSeeker: true,
+      parallelWorkers: 4,
+      scanningCount: 2,
+    });
+    expect(meta).toEqual({
+      maxFileSizeGb: 5,
+      supportsPsb: true,
+      smartPsdSeeker: true,
+      parallelWorkers: 4,
+      scanningCount: 2,
+    });
+
+    const formatted = formatInspectData({
+      filePath: "D:\\Projects\\MegaPoster.psb",
+      totalFonts: 2,
+      scanMs: 14,
+      scanMethod: "smart-psb-seeker",
+      fileSizeBytes: 3 * 1024 * 1024 * 1024,
+      resolvedFonts: [
+        { name: "Cairo-Bold", status: "google", googleFamily: "Cairo", active: false },
+      ],
+    });
+    expect(formatted?.scanMs).toBe(14);
+    expect(formatted?.scanMethod).toBe("smart-psb-seeker");
+
+    const htmlEn = renderToString(
+      React.createElement(AdobeBridgeView, {
+        isRtl: false,
+        initialBridgeMeta: meta,
+        initialInspectResult: formatted,
+      }),
+    );
+    expect(htmlEn).toContain('data-testid="adobe-5gb-psb-badge"');
+    expect(htmlEn).toContain("Up to 5 GB (PSD / PSB / AI / INDD)");
+    expect(htmlEn).toContain('data-testid="adobe-async-bridge-badge"');
+    expect(htmlEn).toContain("Async Non-Blocking Multi-Window Bridge");
+    expect(htmlEn).toContain('data-testid="adobe-scanning-count-badge"');
+    expect(htmlEn).toContain('data-testid="adobe-scan-speed-badge"');
+    expect(htmlEn).toContain("14 ms");
+    expect(htmlEn).toContain('data-testid="adobe-smart-seeker-badge"');
+    expect(htmlEn).toContain("Smart Binary Seeker");
+
+    const htmlAr = renderToString(
+      React.createElement(AdobeBridgeView, {
+        isRtl: true,
+        initialBridgeMeta: meta,
+        initialInspectResult: formatted,
+      }),
+    );
+    expect(htmlAr).toContain("دعم ملفات حتى 5 GB (PSD / PSB / AI / INDD)");
+    expect(htmlAr).toContain("فحص متوازي لا يعلّق فوتوشوب");
+    expect(htmlAr).toContain("القارئ الذكي (Smart Seeker)");
   });
 });

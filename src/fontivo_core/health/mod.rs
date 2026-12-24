@@ -19,8 +19,54 @@ pub use types::*;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const HEALTH_REPORT_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct CachedHealthScan {
+    scanned_at: Instant,
+    total_registered: usize,
+    dead_entries: Vec<DeadFontEntry>,
+    cache_size_mb: String,
+}
+
+static HEALTH_REPORT_CACHE: OnceLock<Mutex<Option<CachedHealthScan>>> = OnceLock::new();
+
+fn health_report_cache() -> &'static Mutex<Option<CachedHealthScan>> {
+    HEALTH_REPORT_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Invalidates the in-memory 30-second health report cache so the next query performs a fresh scan.
+pub fn invalidate_health_report_cache() {
+    if let Ok(mut guard) = health_report_cache().lock() {
+        *guard = None;
+    }
+}
 
 pub fn get_report(library_total: usize) -> SystemHealthReport {
+    get_report_with_force(library_total, false)
+}
+
+pub fn get_report_with_force(library_total: usize, force: bool) -> SystemHealthReport {
+    if !force {
+        if let Ok(guard) = health_report_cache().lock() {
+            if let Some(ref cached) = *guard {
+                if cached.scanned_at.elapsed() < HEALTH_REPORT_CACHE_TTL {
+                    return SystemHealthReport {
+                        registered_fonts_count: cached.total_registered,
+                        dead_entries_count: cached.dead_entries.len(),
+                        dead_entries: cached.dead_entries.clone(),
+                        cache_status: "DirectWrite Cache جاهز ومفعل".to_string(),
+                        cache_size_mb: cached.cache_size_mb.clone(),
+                        library_total,
+                    };
+                }
+            }
+        }
+    }
+
     let (total_registered, dead_entries) = registry::scan_registry_fonts();
 
     // Calculate cache file size
@@ -32,13 +78,23 @@ pub fn get_report(library_total: usize) -> SystemHealthReport {
     if let Ok(meta) = fs::metadata(cache_file) {
         cache_size = (meta.len() as f64) / (1024.0 * 1024.0);
     }
+    let cache_size_mb = format!("{:.1}", cache_size);
+
+    if let Ok(mut guard) = health_report_cache().lock() {
+        *guard = Some(CachedHealthScan {
+            scanned_at: Instant::now(),
+            total_registered,
+            dead_entries: dead_entries.clone(),
+            cache_size_mb: cache_size_mb.clone(),
+        });
+    }
 
     SystemHealthReport {
         registered_fonts_count: total_registered,
         dead_entries_count: dead_entries.len(),
         dead_entries,
         cache_status: "DirectWrite Cache جاهز ومفعل".to_string(),
-        cache_size_mb: format!("{:.1}", cache_size),
+        cache_size_mb,
         library_total,
     }
 }
@@ -76,7 +132,9 @@ impl SystemHealthChecker {
     pub fn restore_windows_fonts_with_profile_elevated(
         profile: &str,
     ) -> Result<serde_json::Value, ElevatedError> {
-        elevation::restore_windows_fonts_with_profile_elevated(profile)
+        let res = elevation::restore_windows_fonts_with_profile_elevated(profile);
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn restore_windows_fonts_with_profile_elevated_progress<F>(
@@ -88,25 +146,31 @@ impl SystemHealthChecker {
     where
         F: FnMut(batch_engine::BatchJobProgress),
     {
-        elevation::restore_windows_fonts_with_profile_elevated_progress(
+        let res = elevation::restore_windows_fonts_with_profile_elevated_progress(
             profile,
             cancel_flag,
             cancel_file,
             on_progress,
-        )
+        );
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn uninstall_windows_font_elevated(
         name: Option<&str>,
         path_str: &str,
     ) -> Result<serde_json::Value, ElevatedError> {
-        elevation::uninstall_windows_font_elevated(name, path_str)
+        let res = elevation::uninstall_windows_font_elevated(name, path_str);
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn undo_restore_backup_elevated(
         backup_id: &str,
     ) -> Result<serde_json::Value, ElevatedError> {
-        elevation::undo_restore_backup_elevated(backup_id)
+        let res = elevation::undo_restore_backup_elevated(backup_id);
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn relaunch_as_admin() -> Result<(), String> {
@@ -160,7 +224,9 @@ impl SystemHealthChecker {
     }
 
     pub fn clean_dead_registry_fonts() -> usize {
-        registry::clean_dead_registry_fonts()
+        let cleaned = registry::clean_dead_registry_fonts();
+        invalidate_health_report_cache();
+        cleaned
     }
 
     pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
@@ -168,17 +234,37 @@ impl SystemHealthChecker {
     }
 
     pub fn uninstall_windows_font(name: Option<&str>, path_str: &str) -> Result<String, String> {
-        registry::uninstall_windows_font(name, path_str)
+        let res = registry::uninstall_windows_font(name, path_str);
+        invalidate_health_report_cache();
+        res
     }
 
     // === Cache ===
     pub fn rebuild_font_cache() -> Result<String, String> {
-        cache::rebuild_font_cache()
+        let res = cache::rebuild_font_cache();
+        invalidate_health_report_cache();
+        res
     }
 
     // === Report & Telemetry ===
     pub fn get_report(library_total: usize) -> SystemHealthReport {
         get_report(library_total)
+    }
+
+    pub fn get_report_with_force(library_total: usize, force: bool) -> SystemHealthReport {
+        get_report_with_force(library_total, force)
+    }
+
+    pub fn invalidate_health_report_cache() {
+        invalidate_health_report_cache();
+    }
+
+    pub fn start_telemetry_sampler() {
+        telemetry::start_telemetry_sampler();
+    }
+
+    pub fn get_latest_telemetry_snapshot() -> TelemetrySnapshot {
+        telemetry::get_latest_telemetry_snapshot()
     }
 
     pub fn get_current_process_ram_mb() -> f64 {
@@ -230,7 +316,9 @@ impl SystemHealthChecker {
 
     // === Backup & Restore ===
     pub fn restore_default_windows_fonts() -> Result<(usize, String), String> {
-        backup::restore_default_windows_fonts()
+        let res = backup::restore_default_windows_fonts();
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn move_font_file_to_backup(src_path: &Path, dest_path: &Path) -> Result<bool, String> {
@@ -251,7 +339,9 @@ impl SystemHealthChecker {
     pub fn restore_windows_fonts_with_profile(
         profile: &str,
     ) -> Result<RestoreProfileResult, String> {
-        backup::restore_windows_fonts_with_profile(profile)
+        let res = backup::restore_windows_fonts_with_profile(profile);
+        invalidate_health_report_cache();
+        res
     }
 
     pub fn get_fontivo_backups() -> Vec<BackupFolderInfo> {
@@ -273,6 +363,8 @@ impl SystemHealthChecker {
     }
 
     pub fn undo_restore_backup(backup_id: &str) -> Result<usize, String> {
-        backup::undo_restore_backup(backup_id)
+        let res = backup::undo_restore_backup(backup_id);
+        invalidate_health_report_cache();
+        res
     }
 }

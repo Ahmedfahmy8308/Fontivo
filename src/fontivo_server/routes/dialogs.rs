@@ -1,8 +1,10 @@
 use std::sync::{Arc, RwLock};
 use tiny_http::{Header, Request};
 
-use super::adobe::inspect_design_helper;
+use super::adobe::build_design_inspection_with_meta;
 use super::common::{respond_json, respond_json_str};
+use crate::scanner::AdobeScanner;
+use crate::server::security::validate_design_file;
 use crate::server::state::AppState;
 
 pub fn handle_pick_folder(
@@ -104,13 +106,41 @@ pub fn handle_pick_design_file(
 ) {
     let file_opt = rfd::FileDialog::new()
         .set_title("Select Design File to Inspect")
-        .add_filter("Design Files", &["psd", "ai", "indd", "pdf"])
+        .add_filter(
+            "Design Files",
+            &["psd", "psb", "ai", "indd", "pdf", "eps", "svg"],
+        )
         .pick_file();
 
     if let Some(file_path) = file_opt {
-        let st = state.read().unwrap();
-        match inspect_design_helper(&file_path, &st) {
-            Ok(res_obj) => {
+        if let Err(sec_err) = validate_design_file(&file_path) {
+            respond_json(
+                req,
+                400,
+                serde_json::json!({ "success": false, "error": sec_err.to_string() }),
+                cors_origin,
+                json_header,
+            );
+            return;
+        }
+
+        // Perform disk I/O & smart PSD/PSB binary seeking OUTSIDE AppState lock
+        match AdobeScanner::extract_font_names_with_meta(&file_path) {
+            Ok(scan_meta) => {
+                let file_name = file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let res_obj = {
+                    let st = state.read().unwrap();
+                    build_design_inspection_with_meta(
+                        scan_meta,
+                        file_path.to_string_lossy().to_string(),
+                        file_name,
+                        &st,
+                    )
+                };
                 respond_json_str(
                     req,
                     200,

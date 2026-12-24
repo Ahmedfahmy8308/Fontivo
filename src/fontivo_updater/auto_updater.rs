@@ -92,7 +92,7 @@ pub type UpdateCheckResult = UpdateStatus;
 pub struct AutoUpdater;
 
 impl AutoUpdater {
-    pub const CURRENT_VERSION: &'static str = "1.2.0";
+    pub const CURRENT_VERSION: &'static str = "1.2.1";
     pub const DEFAULT_MANIFEST_URL: &'static str =
         "https://api.github.com/repos/Ahmedfahmy8308/Fontivo/releases/latest";
     pub const DEFAULT_FALLBACK_MANIFEST_URL: &'static str =
@@ -481,8 +481,10 @@ impl AutoUpdater {
         let manifest_url = std::env::var("FONTIVO_UPDATE_URL")
             .unwrap_or_else(|_| Self::DEFAULT_MANIFEST_URL.to_string());
 
-        let mut discovered = UpdateStatus::default();
-        discovered.last_checked = Some(now_iso);
+        let mut discovered = UpdateStatus {
+            last_checked: Some(now_iso),
+            ..UpdateStatus::default()
+        };
 
         let agent = ureq::builder()
             .timeout_connect(Duration::from_secs(4))

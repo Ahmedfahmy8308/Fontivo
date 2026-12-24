@@ -9,11 +9,14 @@ export interface BatchJobProgress {
     | "activate_all_ram"
     | "clean_user_fonts"
     | "restore_windows_fonts"
+    | "install_essential_designer"
     | string;
   scope: "system" | "user" | "both" | "ram" | string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed" | string;
   phase:
     | "scanning"
+    | "downloading"
+    | "installing"
     | "elevating"
     | "processing"
     | "registering"
@@ -120,7 +123,18 @@ export function getBatchJobTitle(kind: string, isRtl: boolean): string {
       return isRtl
         ? "استعادة وتنظيف خطوط نظام ويندوز"
         : "Restoring & Cleaning Windows System Fonts";
+    case "install_essential_designer":
+    case "essential_designer_install":
+    case "install_essential_fonts":
+      return isRtl
+        ? "تثبيت حزمة المصمم الأساسية (~800 خط)"
+        : "Installing Essential Designer Fonts (~800)";
     default:
+      if (kind.toLowerCase().includes("essential")) {
+        return isRtl
+          ? "تثبيت حزمة المصمم الأساسية (~800 خط)"
+          : "Installing Essential Designer Fonts (~800)";
+      }
       return isRtl ? "معالجة الخطوط" : "Batch Font Operation";
   }
 }
@@ -129,6 +143,14 @@ export function getBatchPhaseLabel(phase: string, isRtl: boolean): string {
   switch (phase) {
     case "scanning":
       return isRtl ? "فحص الخطوط المثبتة مسبقاً..." : "Scanning installed fonts...";
+    case "downloading":
+      return isRtl
+        ? "جاري تنزيل عائلات التصميم المفقودة بالتوازي..."
+        : "Downloading missing designer families in parallel...";
+    case "installing":
+      return isRtl
+        ? "جاري تثبيت الخطوط المختارة في ويندوز..."
+        : "Installing selected fonts into Windows...";
     case "elevating":
       return isRtl
         ? "بانتظار موافقة صلاحيات المسؤول (UAC)..."

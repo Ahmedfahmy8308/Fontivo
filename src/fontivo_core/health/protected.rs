@@ -1,16 +1,565 @@
-pub fn is_essential_creative_font(name: &str, family: &str) -> bool {
-    let low_name = name.trim().to_lowercase();
-    let low_fam = family.trim().to_lowercase();
-    // Never preserve duplicate-numbered (_2, _3, (2)) or ALLTYPE/Corel numeric-pack fonts
-    if low_name.ends_with("_2")
+use serde::{Deserialize, Serialize};
+
+/// Ideal workstation target: ~200 Windows Core OS fonts + ~800 Essential Designer fonts = ~1,000.
+pub const TARGET_TOTAL_WORKSTATION_FONTS: usize = 1000;
+pub const ESSENTIAL_DESIGNER_TARGET_FONTS: usize = 800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EssentialDesignerCategory {
+    UiUx,
+    GraphicBranding,
+    MotionVideo,
+    ArabicEssential,
+    MonospaceDev,
+}
+
+impl EssentialDesignerCategory {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::UiUx => "ui_ux",
+            Self::GraphicBranding => "graphic_branding",
+            Self::MotionVideo => "motion_video",
+            Self::ArabicEssential => "arabic_essential",
+            Self::MonospaceDev => "monospace_dev",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "ui_ux" | "uiux" => Some(Self::UiUx),
+            "graphic_branding" | "graphic" | "branding" => Some(Self::GraphicBranding),
+            "motion_video" | "motion" | "video" => Some(Self::MotionVideo),
+            "arabic_essential" | "arabic" => Some(Self::ArabicEssential),
+            "monospace_dev" | "monospace" | "dev" => Some(Self::MonospaceDev),
+            _ => None,
+        }
+    }
+
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::UiUx,
+            Self::GraphicBranding,
+            Self::MotionVideo,
+            Self::ArabicEssential,
+            Self::MonospaceDev,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EssentialDesignerCategoryInfo {
+    pub id: String,
+    pub name_en: String,
+    pub name_ar: String,
+    pub description_en: String,
+    pub description_ar: String,
+    pub estimated_fonts: usize,
+    pub families: Vec<String>,
+}
+
+struct EssentialCategoryDef {
+    category: EssentialDesignerCategory,
+    name_en: &'static str,
+    name_ar: &'static str,
+    description_en: &'static str,
+    description_ar: &'static str,
+    estimated_fonts: usize,
+    families: &'static [&'static str],
+}
+
+const ESSENTIAL_DESIGNER_DEFS: &[EssentialCategoryDef] = &[
+    EssentialCategoryDef {
+        category: EssentialDesignerCategory::UiUx,
+        name_en: "UI/UX & Frontend",
+        name_ar: "واجهات المستخدم وتطوير الويب",
+        description_en: "High-legibility sans-serifs engineered for web apps, dashboards, Figma design systems, and crisp UI typography.",
+        description_ar: "خطوط عصرية فائقة الوضوح لتصميم واجهات المستخدم، التطبيقات، لوحات التحكم، ومشاريع Figma والويب.",
+        estimated_fonts: 180,
+        families: &[
+            "Inter",
+            "Plus Jakarta Sans",
+            "DM Sans",
+            "Geist",
+            "Roboto",
+            "Open Sans",
+            "Lato",
+            "Work Sans",
+            "Manrope",
+            "Public Sans",
+            "Instrument Sans",
+            "Figtree",
+            "Onest",
+            "Urbanist",
+            "Outfit",
+            "Rubik",
+            "Nunito Sans",
+            "Mulish",
+            "Albert Sans",
+            "Be Vietnam Pro",
+            "IBM Plex Sans",
+            "Source Sans 3",
+            "Noto Sans",
+            "Atkinson Hyperlegible",
+            "Lexend",
+            "Cabin",
+            "Karla",
+            "Barlow",
+            "Hind",
+            "Heebo",
+        ],
+    },
+    EssentialCategoryDef {
+        category: EssentialDesignerCategory::GraphicBranding,
+        name_en: "Graphic Design & Branding",
+        name_ar: "الجرافيك والهويات البصرية",
+        description_en: "Expressive geometric display sans and editorial serifs for visual identities, logos, posters, social media, and print.",
+        description_ar: "خطوط احترافية للهويات البصرية، الشعارات، البوسترات، السوشيال ميديا، والمطبوعات الإعلانية والتحريرية.",
+        estimated_fonts: 240,
+        families: &[
+            "Montserrat",
+            "Poppins",
+            "Raleway",
+            "Space Grotesk",
+            "Syne",
+            "Sora",
+            "Epilogue",
+            "Red Hat Display",
+            "Bricolage Grotesque",
+            "Archivo",
+            "Jost",
+            "Quicksand",
+            "Exo 2",
+            "Titillium Web",
+            "Prompt",
+            "Kanit",
+            "Chivo",
+            "Commissioner",
+            "Satoshi",
+            "Cabinet Grotesk",
+            "General Sans",
+            "Clash Display",
+            "Playfair Display",
+            "Cormorant Garamond",
+            "Fraunces",
+            "Bodoni Moda",
+            "Cinzel",
+            "Libre Baskerville",
+            "Merriweather",
+            "Lora",
+            "EB Garamond",
+            "DM Serif Display",
+            "Crimson Pro",
+            "Source Serif 4",
+            "Spectral",
+            "Bitter",
+            "Newsreader",
+            "Prata",
+            "Instrument Serif",
+            "Zodiak",
+        ],
+    },
+    EssentialCategoryDef {
+        category: EssentialDesignerCategory::MotionVideo,
+        name_en: "Motion Graphics & Video",
+        name_ar: "المونتاج والموشن جرافيكس",
+        description_en: "Bold condensed headlines, kinetic display faces, and kinetic scripts built for Premiere Pro, After Effects, and thumbnails.",
+        description_ar: "خطوط عناوين قوية وواضحة ومميزة للمونتاج، الموشن جرافيكس، After Effects، وPremiere وصور المصغّرات.",
+        estimated_fonts: 100,
+        families: &[
+            "Bebas Neue",
+            "Oswald",
+            "Anton",
+            "Antonio",
+            "Barlow Condensed",
+            "Big Shoulders Display",
+            "League Gothic",
+            "Teko",
+            "Staatliches",
+            "Fjalla One",
+            "Bungee",
+            "Black Ops One",
+            "Righteous",
+            "Russo One",
+            "Chakra Petch",
+            "Montserrat Alternates",
+            "Archivo Black",
+            "Unbounded",
+            "Dela Gothic One",
+            "Secular One",
+            "Alfa Slab One",
+            "Paytone One",
+            "Permanent Marker",
+            "Pacifico",
+            "Caveat",
+        ],
+    },
+    EssentialCategoryDef {
+        category: EssentialDesignerCategory::ArabicEssential,
+        name_en: "Arabic Design & Typography",
+        name_ar: "الخطوط العربية الأساسية للتصميم",
+        description_en: "Curated modern Arabic Kufi, Naskh, Ruqaa, and editorial families for bilingual branding, social posts, and UI.",
+        description_ar: "أهم الخطوط العربية الحديثة والكوفية والنسخية والرقعة للهويات البصرية، السوشيال ميديا، وتصميم الواجهات العربية.",
+        estimated_fonts: 204,
+        families: &[
+            "IBM Plex Sans Arabic",
+            "Cairo",
+            "Tajawal",
+            "Alexandria",
+            "Readex Pro",
+            "Noto Sans Arabic",
+            "Noto Kufi Arabic",
+            "Almarai",
+            "Vazirmatn",
+            "Changa",
+            "El Messiri",
+            "Mada",
+            "Baloo Bhaijaan 2",
+            "Zain",
+            "Marhey",
+            "Lalezar",
+            "Rakkas",
+            "Lemonada",
+            "Kufam",
+            "Aref Ruqaa",
+            "Reem Kufi",
+            "Reem Kufi Fun",
+            "Gulzar",
+            "Handjet",
+            "Amiri",
+            "Amiri Quran",
+            "Scheherazade New",
+            "Lateef",
+            "Noto Naskh Arabic",
+            "Harmattan",
+            "Markazi Text",
+            "Mirza",
+            "Qahiri",
+            "Katibeh",
+        ],
+    },
+    EssentialCategoryDef {
+        category: EssentialDesignerCategory::MonospaceDev,
+        name_en: "Monospace & Tech HUD",
+        name_ar: "خطوط البرمجة والبيانات التقنية",
+        description_en: "Precision monospaced families with crisp ligatures for code editors, technical dashboards, sci-fi HUDs, and tabular data.",
+        description_ar: "خطوط أحادية العرض عالية الدقة للبرمجة، المحررات، الواجهات التقنية، الجداول الرقمية، وموشن البيانات.",
+        estimated_fonts: 76,
+        families: &[
+            "JetBrains Mono",
+            "Fira Code",
+            "IBM Plex Mono",
+            "Geist Mono",
+            "Roboto Mono",
+            "Source Code Pro",
+            "Space Mono",
+            "Cascadia Code",
+            "Inconsolata",
+            "Share Tech Mono",
+        ],
+    },
+];
+
+/// Returns the 5 structured Essential Designer 800 categories with bilingual metadata and curated families.
+pub fn get_essential_designer_categories() -> Vec<EssentialDesignerCategoryInfo> {
+    ESSENTIAL_DESIGNER_DEFS
+        .iter()
+        .map(|def| EssentialDesignerCategoryInfo {
+            id: def.category.id().to_string(),
+            name_en: def.name_en.to_string(),
+            name_ar: def.name_ar.to_string(),
+            description_en: def.description_en.to_string(),
+            description_ar: def.description_ar.to_string(),
+            estimated_fonts: def.estimated_fonts,
+            families: def.families.iter().map(|f| (*f).to_string()).collect(),
+        })
+        .collect()
+}
+
+/// Returns a flat list of all curated Essential Designer family names across the 5 categories.
+pub fn essential_designer_family_names() -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(140);
+    for def in ESSENTIAL_DESIGNER_DEFS {
+        out.extend_from_slice(def.families);
+    }
+    out
+}
+
+fn has_duplicate_or_junk_marker(low_name: &str, low_fam: &str) -> bool {
+    low_name.ends_with("_2")
         || low_name.ends_with("_3")
         || low_name.ends_with("_4")
         || low_name.ends_with(" (2)")
         || low_name.ends_with("__0")
         || low_name.contains("   ")
         || low_fam.contains("   ")
-    {
+}
+
+fn strip_bracketed_axes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn normalize_family_words(raw: &str) -> String {
+    let stripped = strip_bracketed_axes(&strip_registry_font_suffix(raw));
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_space = true;
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn compact_alnum(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_pure_style_suffix(remainder: &str) -> bool {
+    let trimmed = remainder.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    const STYLE_TOKENS: &[&str] = &[
+        "thin",
+        "hairline",
+        "extralight",
+        "ultralight",
+        "xlight",
+        "light",
+        "semilight",
+        "regular",
+        "normal",
+        "book",
+        "roman",
+        "medium",
+        "med",
+        "semibold",
+        "demibold",
+        "demi",
+        "bold",
+        "extrabold",
+        "ultrabold",
+        "xbold",
+        "heavy",
+        "black",
+        "extra",
+        "semi",
+        "ultra",
+        "italic",
+        "ital",
+        "oblique",
+        "slanted",
+        "upright",
+        "variable",
+        "variablefont",
+        "var",
+        "vf",
+        "static",
+        "opsz",
+        "wght",
+        "wdth",
+        "slnt",
+        "soft",
+        "wonk",
+        "hexp",
+        "ytlc",
+        "elgr",
+        "elsh",
+        "thinitalic",
+        "extralightitalic",
+        "ultralightitalic",
+        "lightitalic",
+        "semilightitalic",
+        "regularitalic",
+        "mediumitalic",
+        "semibolditalic",
+        "demibolditalic",
+        "bolditalic",
+        "extrabolditalic",
+        "ultrabolditalic",
+        "blackitalic",
+        "heavyitalic",
+        "100",
+        "200",
+        "300",
+        "400",
+        "500",
+        "600",
+        "700",
+        "800",
+        "900",
+        "8pt",
+        "9pt",
+        "10pt",
+        "11pt",
+        "12pt",
+        "14pt",
+        "16pt",
+        "18pt",
+        "20pt",
+        "24pt",
+        "28pt",
+        "32pt",
+        "36pt",
+        "48pt",
+        "60pt",
+        "72pt",
+        "pt",
+        "pl",
+        "nf",
+        "ttf",
+        "otf",
+        "ttc",
+        "v1",
+        "v2",
+        "v3",
+    ];
+
+    trimmed
+        .split_whitespace()
+        .all(|tok| STYLE_TOKENS.contains(&tok))
+}
+
+fn candidate_matches_catalog_entry(
+    candidate_raw: &str,
+    alias_words: &str,
+    alias_compact: &str,
+) -> bool {
+    let cleaned = strip_bracketed_axes(&strip_registry_font_suffix(candidate_raw));
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
         return false;
+    }
+
+    // 1. Word-normalized exact or style-suffixed prefix match
+    let norm = normalize_family_words(trimmed);
+    if norm == alias_words {
+        return true;
+    }
+    if let Some(rest) = norm.strip_prefix(alias_words) {
+        if rest.starts_with(' ') && is_pure_style_suffix(rest) {
+            return true;
+        }
+    }
+
+    // 2. Compact CamelCase filename stem match (e.g., "IBMPlexSansArabic-SemiBold", "DMSans-Bold")
+    let stem_only = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    let stem_no_ext = if let Some((s, ext)) = stem_only.rsplit_once('.') {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2"
+        ) {
+            s
+        } else {
+            stem_only
+        }
+    } else {
+        stem_only
+    };
+
+    if compact_alnum(stem_no_ext) == alias_compact {
+        return true;
+    }
+
+    if let Some((head, tail)) = stem_no_ext.split_once(['-', '_']) {
+        if compact_alnum(head) == alias_compact {
+            let tail_words = normalize_family_words(tail);
+            if is_pure_style_suffix(&tail_words) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Matches a font name / family against the curated Essential Designer 800 catalog,
+/// using longest-match-first disambiguation so overlapping families (e.g. `Barlow` vs `Barlow Condensed`,
+/// `Roboto` vs `Roboto Mono`, `IBM Plex Sans` vs `IBM Plex Sans Arabic`, `Archivo` vs `Archivo Black`)
+/// always resolve to their exact canonical category and family.
+pub fn match_essential_designer_family(
+    name: &str,
+    family: &str,
+) -> Option<(&'static str, EssentialDesignerCategory)> {
+    let low_name = name.trim().to_lowercase();
+    let low_fam = family.trim().to_lowercase();
+    if has_duplicate_or_junk_marker(&low_name, &low_fam) {
+        return None;
+    }
+
+    // Build sorted candidate list once per static init: (match_alias, canonical_family, category)
+    static MATCH_TABLE: std::sync::OnceLock<
+        Vec<(String, String, &'static str, EssentialDesignerCategory)>,
+    > = std::sync::OnceLock::new();
+    let table = MATCH_TABLE.get_or_init(|| {
+        let mut entries: Vec<(String, String, &'static str, EssentialDesignerCategory)> =
+            Vec::with_capacity(144);
+        for def in ESSENTIAL_DESIGNER_DEFS {
+            for &fam in def.families {
+                entries.push((
+                    normalize_family_words(fam),
+                    compact_alnum(fam),
+                    fam,
+                    def.category,
+                ));
+            }
+        }
+        // Safe spelling alias: "Bricolage Grotesk" -> canonical Google Fonts "Bricolage Grotesque"
+        entries.push((
+            normalize_family_words("Bricolage Grotesk"),
+            compact_alnum("Bricolage Grotesk"),
+            "Bricolage Grotesque",
+            EssentialDesignerCategory::GraphicBranding,
+        ));
+        // Longest alias first prevents shorter prefixes from stealing longer subfamilies
+        entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        entries
+    });
+
+    // Prefer matching against explicit family metadata first, then full font name
+    for candidate in [family, name] {
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        for (alias_words, alias_compact, canonical, cat) in table {
+            if candidate_matches_catalog_entry(candidate, alias_words, alias_compact) {
+                return Some((*canonical, *cat));
+            }
+        }
+    }
+
+    None
+}
+
+pub fn is_essential_creative_font(name: &str, family: &str) -> bool {
+    let low_name = name.trim().to_lowercase();
+    let low_fam = family.trim().to_lowercase();
+    // Never preserve duplicate-numbered (_2, _3, (2)) or ALLTYPE/Corel numeric-pack fonts
+    if has_duplicate_or_junk_marker(&low_name, &low_fam) {
+        return false;
+    }
+    if match_essential_designer_family(name, family).is_some() {
+        return true;
     }
     let tokens: Vec<String> = format!("{} {}", low_name, low_fam)
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != ' ')
@@ -139,6 +688,15 @@ pub fn is_essential_creative_font(name: &str, family: &str) -> bool {
         "russo one",
         "audiowide",
         "orbitron",
+        // Commercial Apple / Adobe / Studio Essentials
+        "sf pro",
+        "sf compact",
+        "sf mono",
+        "new york",
+        "adobe arabic",
+        "adobe naskh",
+        "bricolage grotesk",
+        "bricolage grotesque",
         // Arabic Essentials (Social Media, Canva, Branding, Print, PSD/AI, PDF)
         "cairo",
         "tajawal",
@@ -164,6 +722,9 @@ pub fn is_essential_creative_font(name: &str, family: &str) -> bool {
         "kufam",
         "alhurra",
         "ge ss",
+        "ff shamel",
+        "shamel",
+        "ping ar",
         "din next",
         "sakkal",
         "hacen",
@@ -784,4 +1345,215 @@ pub fn is_protected_system_font(name: &str, family: &str, path: &str) -> bool {
 
 pub fn is_core_font(name: &str, family: &str) -> bool {
     is_protected_system_font(name, family, "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_essential_designer_catalog_structure_and_counts() {
+        let categories = get_essential_designer_categories();
+        assert_eq!(
+            categories.len(),
+            5,
+            "Expected exactly 5 structured categories"
+        );
+
+        let expected_ids = [
+            "ui_ux",
+            "graphic_branding",
+            "motion_video",
+            "arabic_essential",
+            "monospace_dev",
+        ];
+        for (cat, expected_id) in categories.iter().zip(expected_ids.iter()) {
+            assert_eq!(cat.id, *expected_id);
+            assert!(!cat.name_en.is_empty());
+            assert!(!cat.name_ar.is_empty());
+            assert!(!cat.description_en.is_empty());
+            assert!(!cat.description_ar.is_empty());
+            assert!(!cat.families.is_empty());
+            assert!(cat.estimated_fonts > 0);
+        }
+
+        let total_estimated: usize = categories.iter().map(|c| c.estimated_fonts).sum();
+        assert_eq!(total_estimated, ESSENTIAL_DESIGNER_TARGET_FONTS);
+
+        let all_names = essential_designer_family_names();
+        assert!(
+            all_names.len() >= 135,
+            "Catalog should contain ~135+ curated families, found {}",
+            all_names.len()
+        );
+
+        // Verify zero duplicate family names across all 5 categories
+        let mut seen = HashSet::new();
+        for name in &all_names {
+            assert!(
+                seen.insert(name.to_ascii_lowercase()),
+                "Duplicate family '{}' in Essential Designer catalog",
+                name
+            );
+        }
+
+        // Verify camelCase serialization matches UI contract
+        let serialized = serde_json::to_value(&categories[0]).expect("serialize category");
+        assert!(serialized.get("id").is_some());
+        assert!(serialized.get("nameEn").is_some());
+        assert!(serialized.get("nameAr").is_some());
+        assert!(serialized.get("descriptionEn").is_some());
+        assert!(serialized.get("descriptionAr").is_some());
+        assert!(serialized.get("estimatedFonts").is_some());
+        assert!(serialized.get("families").is_some());
+    }
+
+    #[test]
+    fn test_all_essential_designer_and_commercial_fonts_protected() {
+        // Every single curated Essential Designer family MUST be protected by is_essential_creative_font
+        for fam in essential_designer_family_names() {
+            assert!(
+                is_essential_creative_font(&format!("{} Regular", fam), fam),
+                "Essential Designer family '{}' must be recognized by is_essential_creative_font",
+                fam
+            );
+        }
+
+        // Commercial creative studio fonts MUST remain protected
+        let commercial = [
+            ("GE SS Two Medium", "GE SS"),
+            ("FF Shamel Family Sans One Bold", "FF Shamel"),
+            ("Ping AR + LT Bold", "Ping AR"),
+            ("Boutros News H1", "Boutros"),
+            ("DIN Next LT Arabic Regular", "DIN Next"),
+            ("Avenir Next Demi Bold", "Avenir"),
+            ("Helvetica Neue Bold", "Helvetica"),
+            ("Futura PT Medium", "Futura"),
+            ("Gotham Bold", "Gotham"),
+            ("Proxima Nova SemiBold", "Proxima Nova"),
+            ("Frutiger LT Arabic 55 Roman", "Frutiger"),
+            ("SF Pro Display Semibold", "SF Pro"),
+            ("Adobe Arabic Regular", "Adobe Arabic"),
+            ("Myriad Pro Regular", "Myriad"),
+        ];
+        for (name, fam) in commercial {
+            assert!(
+                is_essential_creative_font(name, fam),
+                "Commercial font '{}' / '{}' must remain protected",
+                name,
+                fam
+            );
+        }
+
+        // Duplicate-numbered and junk fonts must NEVER be preserved
+        assert!(!is_essential_creative_font("Inter_2", "Inter"));
+        assert!(!is_essential_creative_font("Cairo (2)", "Cairo"));
+        assert!(!is_essential_creative_font(
+            "XyZRandomFont123",
+            "XyZRandomFont123"
+        ));
+    }
+
+    #[test]
+    fn test_match_essential_designer_disambiguation() {
+        // Overlapping prefixes must resolve to exact canonical family and category
+        assert_eq!(
+            match_essential_designer_family("Barlow Condensed Bold (TrueType)", "Barlow Condensed"),
+            Some(("Barlow Condensed", EssentialDesignerCategory::MotionVideo))
+        );
+        assert_eq!(
+            match_essential_designer_family("Barlow SemiBold (TrueType)", "Barlow"),
+            Some(("Barlow", EssentialDesignerCategory::UiUx))
+        );
+        assert_eq!(
+            match_essential_designer_family("Roboto Mono Bold", "Roboto Mono"),
+            Some(("Roboto Mono", EssentialDesignerCategory::MonospaceDev))
+        );
+        assert_eq!(
+            match_essential_designer_family("Roboto Regular", "Roboto"),
+            Some(("Roboto", EssentialDesignerCategory::UiUx))
+        );
+        assert_eq!(
+            match_essential_designer_family(
+                "IBM Plex Sans Arabic SemiBold",
+                "IBM Plex Sans Arabic"
+            ),
+            Some((
+                "IBM Plex Sans Arabic",
+                EssentialDesignerCategory::ArabicEssential
+            ))
+        );
+        assert_eq!(
+            match_essential_designer_family("IBMPlexSansArabic-Bold.ttf", ""),
+            Some((
+                "IBM Plex Sans Arabic",
+                EssentialDesignerCategory::ArabicEssential
+            ))
+        );
+        assert_eq!(
+            match_essential_designer_family("IBM Plex Mono Regular", "IBM Plex Mono"),
+            Some(("IBM Plex Mono", EssentialDesignerCategory::MonospaceDev))
+        );
+        assert_eq!(
+            match_essential_designer_family("IBM Plex Sans Medium", "IBM Plex Sans"),
+            Some(("IBM Plex Sans", EssentialDesignerCategory::UiUx))
+        );
+        assert_eq!(
+            match_essential_designer_family("Archivo Black Regular", "Archivo Black"),
+            Some(("Archivo Black", EssentialDesignerCategory::MotionVideo))
+        );
+        assert_eq!(
+            match_essential_designer_family("Montserrat Alternates Bold", "Montserrat Alternates"),
+            Some((
+                "Montserrat Alternates",
+                EssentialDesignerCategory::MotionVideo
+            ))
+        );
+        assert_eq!(
+            match_essential_designer_family("Amiri Quran Regular", "Amiri Quran"),
+            Some(("Amiri Quran", EssentialDesignerCategory::ArabicEssential))
+        );
+        assert_eq!(
+            match_essential_designer_family("Reem Kufi Fun Bold", "Reem Kufi Fun"),
+            Some(("Reem Kufi Fun", EssentialDesignerCategory::ArabicEssential))
+        );
+        assert_eq!(
+            match_essential_designer_family("Antonio Bold", "Antonio"),
+            Some(("Antonio", EssentialDesignerCategory::MotionVideo))
+        );
+        assert_eq!(
+            match_essential_designer_family("Bricolage Grotesk Bold", "Bricolage Grotesk"),
+            Some((
+                "Bricolage Grotesque",
+                EssentialDesignerCategory::GraphicBranding
+            ))
+        );
+        assert_eq!(
+            match_essential_designer_family("PlusJakartaSans[wght].ttf", ""),
+            Some(("Plus Jakarta Sans", EssentialDesignerCategory::UiUx))
+        );
+
+        // Unrelated substrings must NOT false-match
+        assert_eq!(
+            match_essential_designer_family("Teleprinter", "Teleprinter"),
+            None
+        );
+        assert_eq!(
+            match_essential_designer_family("A Soraya", "A Soraya"),
+            None
+        );
+        assert_eq!(
+            match_essential_designer_family("AM-ZAIN ORIGINAL", "AM-ZAIN ORIGINAL"),
+            None
+        );
+        assert_eq!(
+            match_essential_designer_family("Florana_Initials", "Florana_Initials"),
+            None
+        );
+        assert_eq!(
+            match_essential_designer_family("Roboto Slab Bold", "Roboto Slab"),
+            None
+        );
+    }
 }

@@ -1,5 +1,6 @@
 export const SUPPORTED_DESIGN_EXTENSIONS = [
   "psd",
+  "psb",
   "ai",
   "indd",
   "pdf",
@@ -35,6 +36,9 @@ export interface DesignInspectionResponse {
   availableFonts?: DesignFontEntry[];
   missingFonts?: DesignFontEntry[];
   fonts?: DesignFontEntry[];
+  scanMs?: number;
+  scanMethod?: string;
+  fileSizeBytes?: number;
   error?: string;
 }
 

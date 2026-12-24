@@ -42,6 +42,10 @@ impl ApiServer {
             }
         };
 
+        // Start the singleton 1000ms background telemetry sampler so /api/system/resources
+        // and /api/system/ram-status serve real-time hardware telemetry in < 1ms.
+        crate::engine::health::start_telemetry_sampler();
+
         // Multi-threaded worker pool so long-running / UAC / batch / scan calls
         // NEVER block live progress polling, Windows Fonts Manager, or UI navigation.
         let worker_count = std::thread::available_parallelism()
@@ -153,21 +157,17 @@ impl ApiServer {
             match (method.as_str(), path) {
                 // Library Stats & Font Queries
                 ("GET", "/api/stats") => {
-                    routes::fonts::handle_stats(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_stats(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/fonts/custom-buckets") => {
-                    routes::fonts::handle_custom_buckets(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_custom_buckets(req, state, cors_origin, json_header)
                 }
-                ("GET", "/api/fonts") => routes::fonts::handle_fonts(
-                    req,
-                    &state,
-                    &query_params,
-                    cors_origin,
-                    json_header,
-                ),
+                ("GET", "/api/fonts") => {
+                    routes::fonts::handle_fonts(req, state, &query_params, cors_origin, json_header)
+                }
                 ("GET", "/api/families") => routes::fonts::handle_families(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     cors_origin,
                     json_header,
@@ -175,19 +175,19 @@ impl ApiServer {
                 ("GET", p) if p.starts_with("/api/font-file/") => {
                     let id_str = &p["/api/font-file/".len()..];
                     let font_id: usize = id_str.parse().unwrap_or(0);
-                    routes::fonts::handle_font_file(req, &state, font_id, cors_origin);
+                    routes::fonts::handle_font_file(req, state, font_id, cors_origin);
                 }
                 ("GET", p) if p.starts_with("/api/fonts/") && p.ends_with("/file") => {
                     let id_str = &p["/api/fonts/".len()..p.len() - "/file".len()];
                     let font_id: usize = id_str.parse().unwrap_or(0);
-                    routes::fonts::handle_font_file(req, &state, font_id, cors_origin);
+                    routes::fonts::handle_font_file(req, state, font_id, cors_origin);
                 }
                 ("GET", p) if p.starts_with("/api/font-glyphs/") => {
                     let id_str = &p["/api/font-glyphs/".len()..];
                     let font_id: usize = id_str.parse().unwrap_or(0);
                     routes::fonts::handle_font_glyphs(
                         req,
-                        &state,
+                        state,
                         font_id,
                         cors_origin,
                         json_header,
@@ -195,7 +195,7 @@ impl ApiServer {
                 }
                 ("GET", "/api/font-metadata") => routes::fonts::handle_font_metadata(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     cors_origin,
                     json_header,
@@ -205,40 +205,40 @@ impl ApiServer {
                 ("POST", "/api/window/minimize") => routes::system::handle_window_event(
                     req,
                     UserEvent::Minimize,
-                    &window_proxy,
+                    window_proxy,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/window/maximize") => routes::system::handle_window_event(
                     req,
                     UserEvent::Maximize,
-                    &window_proxy,
+                    window_proxy,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/window/close") => routes::system::handle_window_event(
                     req,
                     UserEvent::Close,
-                    &window_proxy,
+                    window_proxy,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/window/drag") => routes::system::handle_window_event(
                     req,
                     UserEvent::Drag,
-                    &window_proxy,
+                    window_proxy,
                     cors_origin,
                     json_header,
                 ),
 
                 // Native OS Dialogs
                 ("POST", "/api/dialog/pick-folder") => {
-                    routes::dialogs::handle_pick_folder(req, &state, cors_origin, json_header)
+                    routes::dialogs::handle_pick_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/dialog/pick-folder-preview") => {
                     routes::dialogs::handle_pick_folder_preview(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
@@ -247,7 +247,7 @@ impl ApiServer {
                     routes::dialogs::handle_pick_directory(req, cors_origin, json_header)
                 }
                 ("POST", "/api/dialog/pick-design-file") => {
-                    routes::dialogs::handle_pick_design_file(req, &state, cors_origin, json_header)
+                    routes::dialogs::handle_pick_design_file(req, state, cors_origin, json_header)
                 }
 
                 // Network & Cloud Provider Integrations
@@ -257,25 +257,20 @@ impl ApiServer {
                 ("POST", "/api/network/download-google-font") => {
                     routes::fonts::handle_network_download_google_font(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
                 }
                 ("GET", "/api/google-fonts") => routes::fonts::handle_google_fonts(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/download-google-font") => {
-                    routes::fonts::handle_download_google_font(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_download_google_font(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/catalog/packages")
                 | ("GET", "/api/cloud/packages")
@@ -286,86 +281,78 @@ impl ApiServer {
                     routes::fonts::handle_refresh_manifest(req, cors_origin, json_header)
                 }
                 ("POST", "/api/catalog/download-all") => {
-                    routes::fonts::handle_catalog_download_all(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_catalog_download_all(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/catalog/activate-all") => {
-                    routes::fonts::handle_catalog_activate_all(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_catalog_activate_all(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/catalog/install-all") => {
-                    routes::fonts::handle_catalog_install_all(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_catalog_install_all(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/catalog/uninstall-all") => {
                     routes::fonts::handle_catalog_uninstall_all(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
                 }
-                ("GET", "/api/batch-jobs") => {
-                    routes::fonts::handle_batch_jobs_list(req, &state, cors_origin, json_header)
+                ("GET", "/api/batch-jobs") | ("GET", "/api/system/batch-jobs") => {
+                    routes::fonts::handle_batch_jobs_list(req, state, cors_origin, json_header)
                 }
-                ("POST", p) if p.starts_with("/api/batch-jobs/") && p.ends_with("/cancel") => {
-                    let job_id = &p["/api/batch-jobs/".len()..p.len() - "/cancel".len()];
+                ("POST", p)
+                    if (p.starts_with("/api/batch-jobs/")
+                        || p.starts_with("/api/system/batch-jobs/"))
+                        && p.ends_with("/cancel") =>
+                {
+                    let prefix_len = if p.starts_with("/api/system/batch-jobs/") {
+                        "/api/system/batch-jobs/".len()
+                    } else {
+                        "/api/batch-jobs/".len()
+                    };
+                    let job_id = &p[prefix_len..p.len() - "/cancel".len()];
                     routes::fonts::handle_batch_job_cancel(req, job_id, cors_origin, json_header)
                 }
-                ("GET", p) if p.starts_with("/api/batch-jobs/") => {
-                    let job_id = &p["/api/batch-jobs/".len()..];
+                ("GET", p)
+                    if p.starts_with("/api/batch-jobs/")
+                        || p.starts_with("/api/system/batch-jobs/") =>
+                {
+                    let prefix_len = if p.starts_with("/api/system/batch-jobs/") {
+                        "/api/system/batch-jobs/".len()
+                    } else {
+                        "/api/batch-jobs/".len()
+                    };
+                    let job_id = &p[prefix_len..];
                     routes::fonts::handle_batch_job_status(req, job_id, cors_origin, json_header)
                 }
                 ("POST", "/api/catalog/download-pack") => {
-                    routes::fonts::handle_github_download_pack(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_github_download_pack(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/github/download-pack") => {
-                    routes::fonts::handle_github_download_pack(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_github_download_pack(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/github/download-pack/status")
                 | ("GET", "/api/download/status")
                 | ("GET", "/api/catalog/download-status") => {
                     routes::fonts::handle_download_pack_status(
                         req,
-                        &state,
+                        state,
                         &query_params,
                         cors_origin,
                         json_header,
                     )
                 }
                 ("POST", "/api/github/download-pack/cancel") | ("POST", "/api/download/cancel") => {
-                    routes::fonts::handle_download_pack_cancel(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_download_pack_cancel(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/github/download-pack/retry") | ("POST", "/api/download/retry") => {
-                    routes::fonts::handle_download_pack_retry(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_download_pack_retry(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/font-packs/manifest") | ("GET", "/api/library/manifest") => {
                     routes::fonts::handle_font_pack_manifest(req, cors_origin, json_header)
                 }
                 ("GET", "/api/providers/status") => {
-                    routes::system::handle_providers_status(req, &state, cors_origin, json_header)
+                    routes::system::handle_providers_status(req, state, cors_origin, json_header)
                 }
 
                 // Library Storage & Integrity
@@ -381,7 +368,7 @@ impl ApiServer {
                 ("POST", "/api/fonts/download-to-disk") => {
                     routes::fonts::handle_download_font_to_disk(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
@@ -389,7 +376,7 @@ impl ApiServer {
                 ("POST", "/api/library/repair") | ("GET", "/api/library/repair") => {
                     routes::fonts::handle_library_repair(
                         req,
-                        &state,
+                        state,
                         &query_params,
                         cors_origin,
                         json_header,
@@ -398,99 +385,94 @@ impl ApiServer {
 
                 // Font Activation & Installation Engine
                 ("POST", "/api/activate") | ("POST", "/api/activate-font") => {
-                    routes::fonts::handle_activate(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_activate(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/deactivate") => {
-                    routes::fonts::handle_deactivate(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_deactivate(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/activate-batch") => {
-                    routes::fonts::handle_activate_batch(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_activate_batch(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/deactivate-batch") => {
-                    routes::fonts::handle_deactivate_batch(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_deactivate_batch(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/deactivate-all") => {
-                    routes::fonts::handle_deactivate_all(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_deactivate_all(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/activate-all-library") => {
-                    routes::fonts::handle_activate_all_library(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::fonts::handle_activate_all_library(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/install-all-library") => {
-                    routes::fonts::handle_install_all_library(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_install_all_library(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/activate-category") => {
-                    routes::fonts::handle_activate_category(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_activate_category(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/import-folder") => {
-                    routes::fonts::handle_import_folder(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_import_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/fonts/preview-folder") => {
-                    routes::fonts::handle_preview_folder(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_preview_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/fonts/rename-folder") => {
-                    routes::fonts::handle_rename_font_folder(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_rename_font_folder(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/fonts/export-folder") => routes::fonts::handle_export_font_folder(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/fonts/import-file") => routes::fonts::handle_import_font_file(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     cors_origin,
                     json_header,
                 ),
                 ("POST", "/api/install-permanent") => {
-                    routes::fonts::handle_install_permanent(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_install_permanent(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/install-permanent-batch") => {
                     routes::fonts::handle_install_permanent_batch(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
                 }
                 ("POST", "/api/uninstall-permanent") => {
-                    routes::fonts::handle_uninstall_permanent(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_uninstall_permanent(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/toggle-favorite") => {
-                    routes::fonts::handle_toggle_favorite(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_toggle_favorite(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/open-folder") => {
-                    routes::fonts::handle_open_folder(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_open_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/fonts/delete")
                 | ("DELETE", "/api/fonts/custom")
                 | ("POST", "/api/fonts/custom") => {
-                    routes::fonts::handle_delete_font(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_delete_font(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/fonts/delete-family") => {
-                    routes::fonts::handle_delete_family(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_delete_family(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/fonts/delete-folder") => {
-                    routes::fonts::handle_delete_font_folder(req, &state, cors_origin, json_header)
+                    routes::fonts::handle_delete_font_folder(req, state, cors_origin, json_header)
                 }
 
                 // Smart & Custom Collections
                 ("GET", "/api/collections") => {
-                    routes::collections::get_collections(req, &state, cors_origin, json_header)
+                    routes::collections::get_collections(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/collections") => {
-                    routes::collections::create_collection(req, &state, cors_origin, json_header)
+                    routes::collections::create_collection(req, state, cors_origin, json_header)
                 }
                 ("DELETE", "/api/collections") => routes::collections::delete_collection(
                     req,
-                    &state,
+                    state,
                     &query_params,
                     None,
                     cors_origin,
@@ -500,7 +482,7 @@ impl ApiServer {
                     let col_name = &p["/api/collections/".len()..];
                     routes::collections::delete_collection(
                         req,
-                        &state,
+                        state,
                         &query_params,
                         Some(col_name),
                         cors_origin,
@@ -510,20 +492,20 @@ impl ApiServer {
 
                 // Designer Brand Kits & Bundles
                 ("GET", "/api/brand-kits") => {
-                    routes::brand_kits::get_brand_kits(req, &state, cors_origin, json_header)
+                    routes::brand_kits::get_brand_kits(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/brand-kits") => {
-                    routes::brand_kits::save_brand_kit(req, &state, cors_origin, json_header)
+                    routes::brand_kits::save_brand_kit(req, state, cors_origin, json_header)
                 }
                 ("DELETE", p) if p.starts_with("/api/brand-kits/") => {
                     let id = &p["/api/brand-kits/".len()..];
-                    routes::brand_kits::delete_brand_kit(req, &state, id, cors_origin, json_header);
+                    routes::brand_kits::delete_brand_kit(req, state, id, cors_origin, json_header);
                 }
                 ("POST", p) if p.starts_with("/api/brand-kits/") && p.ends_with("/activate") => {
                     let id = &p["/api/brand-kits/".len()..p.len() - "/activate".len()];
                     routes::brand_kits::activate_brand_kit(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -535,7 +517,7 @@ impl ApiServer {
                     let id = &p["/api/brand-kits/".len()..p.len() - "/export-bundle".len()];
                     routes::brand_kits::export_brand_bundle(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -544,33 +526,28 @@ impl ApiServer {
 
                 // Project Workspaces (Brand Systems) & ASE Swatches
                 ("GET", "/api/workspaces") => {
-                    routes::workspaces::get_workspaces(req, &state, cors_origin, json_header)
+                    routes::workspaces::get_workspaces(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/workspaces") => {
-                    routes::workspaces::save_workspace(req, &state, cors_origin, json_header)
+                    routes::workspaces::save_workspace(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/workspaces/open-folder") => {
-                    routes::workspaces::open_workspace_folder(req, &state, cors_origin, json_header)
+                    routes::workspaces::open_workspace_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/workspaces/scan-folder") => {
-                    routes::workspaces::scan_workspace_folder(req, &state, cors_origin, json_header)
+                    routes::workspaces::scan_workspace_folder(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/workspaces/save-palette") => {
-                    routes::workspaces::save_workspace_palette(
-                        req,
-                        &state,
-                        cors_origin,
-                        json_header,
-                    )
+                    routes::workspaces::save_workspace_palette(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/ase/inspect") => {
-                    routes::workspaces::inspect_ase(req, &state, cors_origin, json_header)
+                    routes::workspaces::inspect_ase(req, state, cors_origin, json_header)
                 }
                 ("GET", p) if p.starts_with("/api/workspaces/") && p.ends_with("/asset") => {
                     let id = &p["/api/workspaces/".len()..p.len() - "/asset".len()];
                     routes::workspaces::serve_workspace_asset(
                         req,
-                        &state,
+                        state,
                         id,
                         &query_params,
                         cors_origin,
@@ -588,7 +565,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - suffix_len];
                     routes::workspaces::export_workspace_handover_zip(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -598,7 +575,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..];
                     routes::workspaces::get_workspace_by_id(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -610,7 +587,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/design-file".len()];
                     routes::workspaces::delete_workspace_design_file(
                         req,
-                        &state,
+                        state,
                         id,
                         &query_params,
                         cors_origin,
@@ -621,7 +598,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/folders".len()];
                     routes::workspaces::delete_workspace_folder(
                         req,
-                        &state,
+                        state,
                         id,
                         &query_params,
                         cors_origin,
@@ -630,13 +607,13 @@ impl ApiServer {
                 }
                 ("DELETE", p) if p.starts_with("/api/workspaces/") => {
                     let id = &p["/api/workspaces/".len()..];
-                    routes::workspaces::delete_workspace(req, &state, id, cors_origin, json_header);
+                    routes::workspaces::delete_workspace(req, state, id, cors_origin, json_header);
                 }
                 ("POST", p) if p.starts_with("/api/workspaces/") && p.ends_with("/folders") => {
                     let id = &p["/api/workspaces/".len()..p.len() - "/folders".len()];
                     routes::workspaces::create_workspace_folder(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -646,7 +623,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/open-file".len()];
                     routes::workspaces::open_workspace_file(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -658,7 +635,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/upload-design".len()];
                     routes::workspaces::upload_workspace_design(
                         req,
-                        &state,
+                        state,
                         id,
                         &query_params,
                         cors_origin,
@@ -672,7 +649,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/import-design-dialog".len()];
                     routes::workspaces::import_workspace_design_dialog(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -684,7 +661,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/activate-ram".len()];
                     routes::workspaces::activate_workspace_ram(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -696,7 +673,7 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..p.len() - "/export-bundle".len()];
                     routes::workspaces::export_workspace_bundle(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
@@ -706,37 +683,42 @@ impl ApiServer {
                     let id = &p["/api/workspaces/".len()..];
                     routes::workspaces::save_workspace_with_id(
                         req,
-                        &state,
+                        state,
                         id,
                         cors_origin,
                         json_header,
                     );
                 }
 
-                // Adobe Design Inspection (PSD / AI / INDD / PDF) & Live Document Monitor
-                ("POST", "/api/inspect-design") | ("POST", "/api/inspect-design-file") => {
-                    routes::adobe::handle_inspect_design(req, &state, cors_origin, json_header);
+                // Adobe Design Inspection (PSD / PSB / AI / INDD / PDF) & Live Document Monitor
+                ("POST", "/api/inspect-design")
+                | ("POST", "/api/inspect-design-file")
+                | ("POST", "/api/adobe/inspect-path") => {
+                    routes::adobe::handle_inspect_design(req, state, cors_origin, json_header);
                 }
-                ("POST", "/api/inspect-design-upload") => {
+                ("POST", "/api/inspect-design-upload") | ("POST", "/api/adobe/inspect") => {
                     routes::adobe::handle_inspect_design_upload(
                         req,
-                        &state,
+                        state,
                         &query_params,
                         cors_origin,
                         json_header,
                     );
                 }
-                ("GET", "/api/adobe/pending-activations") => {
+                ("GET", "/api/adobe/pending-activations") | ("GET", "/api/adobe/pending") => {
                     routes::adobe::handle_pending_activations(
                         req,
-                        &state,
+                        state,
                         &query_params,
                         cors_origin,
                         json_header,
                     );
                 }
+                ("GET", "/api/adobe/status") => {
+                    routes::adobe::handle_adobe_status(req, state, cors_origin, json_header);
+                }
                 ("POST", "/api/adobe/activate-document") => {
-                    routes::adobe::handle_activate_document(req, &state, cors_origin, json_header);
+                    routes::adobe::handle_activate_document(req, state, cors_origin, json_header);
                 }
 
                 // System Health, Memory & Registry Diagnostics
@@ -744,12 +726,18 @@ impl ApiServer {
                     routes::system::handle_system_info(req, cors_origin, json_header)
                 }
                 ("GET", "/api/system/storage-breakdown") | ("GET", "/api/system/storage") => {
-                    routes::system::handle_system_storage(req, &state, cors_origin, json_header)
+                    routes::system::handle_system_storage(
+                        req,
+                        state,
+                        &query_params,
+                        cors_origin,
+                        json_header,
+                    )
                 }
                 ("POST", "/api/system/cleanup-cache") | ("POST", "/api/system/storage/cleanup") => {
                     routes::system::handle_system_storage_cleanup(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
@@ -759,9 +747,13 @@ impl ApiServer {
                 }
                 ("GET", "/api/health-check")
                 | ("GET", "/api/system-health")
-                | ("GET", "/api/system/health") => {
-                    routes::system::handle_health_check(req, &state, cors_origin, json_header)
-                }
+                | ("GET", "/api/system/health") => routes::system::handle_health_check(
+                    req,
+                    state,
+                    &query_params,
+                    cors_origin,
+                    json_header,
+                ),
                 ("POST", "/api/clean-registry")
                 | ("POST", "/api/clean-registry-fonts")
                 | ("POST", "/api/system/clean-registry") => {
@@ -778,13 +770,13 @@ impl ApiServer {
                 ("POST", "/api/system/windows-fonts/restore-profile") => {
                     routes::system::handle_restore_fonts_profile(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
                 }
                 ("POST", "/api/system/windows-fonts/clean-user") => {
-                    routes::system::handle_clean_user_fonts(req, &state, cors_origin, json_header)
+                    routes::system::handle_clean_user_fonts(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/system/windows-fonts/backups") => {
                     routes::system::handle_get_backups(req, cors_origin, json_header)
@@ -803,21 +795,21 @@ impl ApiServer {
                     routes::system::handle_relaunch_admin(req, cors_origin, json_header)
                 }
                 ("GET", "/api/system/resources") => {
-                    routes::system::handle_system_resources(req, &state, cors_origin, json_header)
+                    routes::system::handle_system_resources(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/optimize-ram") | ("POST", "/api/system/optimize-ram") => {
-                    routes::system::handle_optimize_ram(req, &state, cors_origin, json_header)
+                    routes::system::handle_optimize_ram(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/system/trim-process") => {
-                    routes::system::handle_trim_process(req, &state, cors_origin, json_header)
+                    routes::system::handle_trim_process(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/system/operations") => {
-                    routes::system::handle_system_operations(req, &state, cors_origin, json_header)
+                    routes::system::handle_system_operations(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/system/operations/clear") => {
                     routes::system::handle_clear_system_operations(
                         req,
-                        &state,
+                        state,
                         cors_origin,
                         json_header,
                     )
@@ -831,16 +823,32 @@ impl ApiServer {
                 ("POST", "/api/system/windows-fonts/uninstall") => {
                     routes::system::handle_uninstall_windows_font(
                         req,
-                        &state,
+                        state,
+                        cors_origin,
+                        json_header,
+                    )
+                }
+                ("GET", "/api/system/essential-designer") => {
+                    routes::essential_fonts::handle_get_essential_designer(
+                        req,
+                        state,
+                        cors_origin,
+                        json_header,
+                    )
+                }
+                ("POST", "/api/system/essential-designer/install") => {
+                    routes::essential_fonts::handle_install_essential_designer(
+                        req,
+                        state,
                         cors_origin,
                         json_header,
                     )
                 }
                 ("GET", "/api/system/ram-fonts") => {
-                    routes::system::handle_get_ram_fonts(req, &state, cors_origin, json_header)
+                    routes::system::handle_get_ram_fonts(req, state, cors_origin, json_header)
                 }
                 ("POST", "/api/system/ram-fonts/clear-all") => {
-                    routes::system::handle_clear_ram_fonts(req, &state, cors_origin, json_header)
+                    routes::system::handle_clear_ram_fonts(req, state, cors_origin, json_header)
                 }
                 ("GET", "/api/system/autostart") => {
                     routes::system::handle_get_autostart(req, cors_origin, json_header)

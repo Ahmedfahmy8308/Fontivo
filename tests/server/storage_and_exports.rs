@@ -184,27 +184,24 @@ fn test_preview_folder_custom_import_rename_and_export_zip() {
 
     // 3. Rename imported slice folder
     // Security rejections first:
+    let custom_dir_str = temp_data
+        .join("Fonts")
+        .join("Custom")
+        .to_string_lossy()
+        .into_owned();
+    let imported_dir_str = temp_data
+        .join("Fonts")
+        .join("Imported")
+        .to_string_lossy()
+        .into_owned();
+    let slice_dir_str = slice_dir.to_string_lossy().into_owned();
     for (old_p, new_n) in [
         ("../Custom", "ValidName"),
-        (
-            &temp_data
-                .join("Fonts")
-                .join("Custom")
-                .to_string_lossy()
-                .to_string(),
-            "ValidName",
-        ),
-        (
-            &temp_data
-                .join("Fonts")
-                .join("Imported")
-                .to_string_lossy()
-                .to_string(),
-            "ValidName",
-        ),
-        (&slice_dir.to_string_lossy().to_string(), "../Escape"),
-        (&slice_dir.to_string_lossy().to_string(), "CON"),
-        (&slice_dir.to_string_lossy().to_string(), "Bad/Name"),
+        (custom_dir_str.as_str(), "ValidName"),
+        (imported_dir_str.as_str(), "ValidName"),
+        (slice_dir_str.as_str(), "../Escape"),
+        (slice_dir_str.as_str(), "CON"),
+        (slice_dir_str.as_str(), "Bad/Name"),
     ] {
         let rej = ureq::post(&format!("{}/api/fonts/rename-folder", base))
             .set("Content-Type", "application/json")
