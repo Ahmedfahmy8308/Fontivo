@@ -316,6 +316,7 @@ pub fn is_valid_font_header(path: &Path) -> bool {
         || ext == "fon"
 }
 
+#[cfg(windows)]
 fn compute_progress_metrics(
     processed: usize,
     total: usize,
