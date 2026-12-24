@@ -249,6 +249,9 @@ impl ApiServer {
                 ("POST", "/api/dialog/pick-design-file") => {
                     routes::dialogs::handle_pick_design_file(req, state, cors_origin, json_header)
                 }
+                ("POST", "/api/dialogs/pick-zip") | ("POST", "/api/dialog/pick-zip") => {
+                    routes::dialogs::handle_pick_zip(req, cors_origin, json_header)
+                }
 
                 // Network & Cloud Provider Integrations
                 ("GET", "/api/network/status") => {
@@ -431,6 +434,9 @@ impl ApiServer {
                     cors_origin,
                     json_header,
                 ),
+                ("POST", "/api/fonts/import-zip") => {
+                    routes::zip_import::handle_import_zip(req, state, cors_origin, json_header)
+                }
                 ("POST", "/api/install-permanent") => {
                     routes::fonts::handle_install_permanent(req, state, cors_origin, json_header)
                 }

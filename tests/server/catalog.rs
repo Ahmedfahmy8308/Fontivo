@@ -16,45 +16,50 @@ fn test_manifest_15_release_packages_validation() {
         "Manifest must pass all security and schema checks"
     );
     assert_eq!(manifest.schema_version, 1);
-    assert_eq!(manifest.library_version, "1.0.3");
-    assert_eq!(manifest.total_fonts, Some(10939));
+    assert_eq!(manifest.library_version, "1.0.4");
+    assert_eq!(manifest.total_fonts, Some(11580));
     assert_eq!(manifest.total_families, Some(4430));
     assert_eq!(
         manifest.packs.len(),
-        15,
-        "Manifest must contain exactly 15 production packs"
+        16,
+        "Manifest must contain exactly 16 production packs"
     );
 
-    // 2. Metrics validation (exact v1.0.3 totals: 10,939 fonts, 4,430 families, 864.01 MB)
+    // 2. Metrics validation (exact v1.0.4 totals: 11,580 fonts, 4,430 families, 906.23 MB)
     let total_fonts: usize = manifest.packs.iter().map(|p| p.font_count).sum();
     assert_eq!(
-        total_fonts, 10939,
-        "Total fonts across 15 packages must equal exactly 10,939"
+        total_fonts, 11580,
+        "Total fonts across 16 packages must equal exactly 11,580"
     );
 
     let total_compressed_bytes: u64 = manifest.packs.iter().map(|p| p.compressed_size).sum();
     assert_eq!(
-        total_compressed_bytes, 905982558,
-        "Total compressed bytes must equal 905,982,558 bytes (864.01 MB)"
+        total_compressed_bytes, 950250576,
+        "Total compressed bytes must equal 950,250,576 bytes (906.23 MB)"
     );
 
     let total_uncompressed_bytes: u64 = manifest.packs.iter().map(|p| p.uncompressed_size).sum();
     assert_eq!(
-        total_uncompressed_bytes, 1762816362,
-        "Total uncompressed bytes must equal 1,762,816,362 bytes"
+        total_uncompressed_bytes, 1857447534,
+        "Total uncompressed bytes must equal 1,857,447,534 bytes"
     );
 
-    // 3. URLs, checksums, and verified v1.0.3 script categories validation
-    let base_url = "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.3/";
+    // 3. URLs, checksums, and verified v1.0.3/v1.0.4 script categories validation
+    let base_url_v103 = "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.3/";
+    let base_url_v104 = "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.4/";
     for (i, pack) in manifest.packs.iter().enumerate() {
         let expected_id = format!("pack-essential-{:03}", i + 1);
         let expected_file = format!("fontivo-essential-{:03}.zip", i + 1);
-        let expected_url = format!("{}{}", base_url, expected_file);
+        let expected_url = if i == 15 {
+            format!("{}{}", base_url_v104, expected_file)
+        } else {
+            format!("{}{}", base_url_v103, expected_file)
+        };
 
         assert_eq!(pack.id, expected_id);
         assert_eq!(pack.file_name, expected_file);
         assert_eq!(pack.download_url, expected_url);
-        assert!(pack.version == "1.0.3" || pack.version == "1.0.5");
+        assert!(pack.version == "1.0.3" || pack.version == "1.0.4" || pack.version == "1.0.5");
         assert_eq!(pack.sha256.len(), 64, "SHA-256 hash must be 64 characters");
         assert!(
             pack.sha256.chars().all(|c| c.is_ascii_hexdigit()),
@@ -104,6 +109,9 @@ fn test_manifest_15_release_packages_validation() {
     assert_eq!(manifest.packs[10].font_count, 405);
     assert_eq!(manifest.packs[14].category.as_deref(), Some("Multilingual"));
     assert_eq!(manifest.packs[14].font_count, 20);
+    assert_eq!(manifest.packs[15].category.as_deref(), Some("Multilingual"));
+    assert_eq!(manifest.packs[15].font_count, 641);
+    assert_eq!(manifest.packs[15].version, "1.0.4");
 }
 
 #[test]

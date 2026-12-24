@@ -16,14 +16,14 @@ import {
 } from "../src/utils/cloudPackages";
 import { FontItem, FontFamily } from "../src/types/font";
 
-describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
-  it("contains exactly 15 verified v1.0.3 cloud packages", () => {
+describe("Cloud Packages Hub & Real v1.0.4 Manifest Verification", () => {
+  it("contains exactly 16 verified v1.0.4 cloud packages", () => {
     expect(VERIFIED_CLOUD_PACKAGES).toBeDefined();
-    expect(VERIFIED_CLOUD_PACKAGES.length).toBe(15);
-    expect(CLOUD_MANIFEST_VERSION).toBe("1.0.3");
+    expect(VERIFIED_CLOUD_PACKAGES.length).toBe(16);
+    expect(CLOUD_MANIFEST_VERSION).toBe("1.0.4");
   });
 
-  it("aggregates to exact 10,939 fonts and 864.01 MB compressed (zero mock 10,870 / 459 MB)", () => {
+  it("aggregates to exact 11,580 fonts and 906.23 MB compressed (including Pack #16)", () => {
     const totalFonts = VERIFIED_CLOUD_PACKAGES.reduce(
       (sum, pkg) => sum + pkg.fontCount,
       0,
@@ -33,13 +33,13 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
       0,
     );
 
-    expect(totalFonts).toBe(10939);
+    expect(totalFonts).toBe(11580);
     expect(totalFonts).toBe(CLOUD_TOTAL_FONTS);
     expect(totalBytes).toBe(CLOUD_TOTAL_COMPRESSED_BYTES);
-    expect(formatCloudBytes(totalBytes)).toBe("864.01 MB");
+    expect(formatCloudBytes(totalBytes)).toBe("906.23 MB");
   });
 
-  it("validates each cloud package schema, v1.0.3 download URL, SHA-256, and compressed sizes", () => {
+  it("validates each cloud package schema, v1.0.3/v1.0.4 download URL, SHA-256, and compressed sizes", () => {
     for (const pkg of VERIFIED_CLOUD_PACKAGES) {
       expect(pkg.id).toMatch(/^pack-essential-\d{3}$/);
       expect(pkg.name).toBeTruthy();
@@ -50,8 +50,9 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
       expect(pkg.fontCount).toBeGreaterThan(0);
       expect(pkg.compressedBytes).toBeGreaterThan(0);
       expect(pkg.compressedSize).toMatch(/\d+(\.\d+)?\s*MB/i);
-      expect(pkg.downloadUrl).toMatch(
-        /^https:\/\/github\.com\/Ahmedfahmy8308\/Fontivo-Fonts\/releases\/download\/v1\.0\.3\/fontivo-essential-\d{3}\.zip$/,
+      const expectedTag = pkg.id === "pack-essential-016" ? "v1.0.4" : "v1.0.3";
+      expect(pkg.downloadUrl).toBe(
+        `https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/${expectedTag}/${pkg.fileName}`,
       );
       expect(pkg.sha256).toMatch(/^[a-f0-9]{64}$/i);
       expect(pkg.description).toBeTruthy();
@@ -88,7 +89,7 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
     expect(latinPacks.length).toBe(8);
     expect(persianPacks.length).toBe(1);
     expect(urduPacks.length).toBe(4);
-    expect(multiPacks.length).toBe(1);
+    expect(multiPacks.length).toBe(2);
   });
 
   it("normalizes live /api/library/manifest object-map and array payloads accurately", () => {
@@ -215,14 +216,18 @@ describe("Cloud Packages Hub & Real v1.0.3 Manifest Verification", () => {
     expect(formatPhaseLabel("Verifying", false)).toContain("SHA-256");
 
     for (const pkg of VERIFIED_CLOUD_PACKAGES) {
-      expect(pkg.version).toBe(CLOUD_MANIFEST_VERSION);
+      expect(pkg.version).toBe(pkg.id === "pack-essential-016" ? "1.0.4" : "1.0.3");
     }
 
     const html = renderToString(
       React.createElement(CloudPacksView, { isRtl: true }),
     );
     expect(html).toContain("#001 • v1.0.3");
+    expect(html).toContain("#016 • v1.0.4");
     expect(html).toContain("fontivo-essential-001.zip");
+    expect(html).toContain("fontivo-essential-016.zip");
+    expect(html).toContain('data-testid="cloud-import-zip-btn"');
+    expect(html).toContain("استيراد حزمة ZIP محلية");
     expect(html).toContain('dir="ltr"');
     expect(html).toContain("الحزمة الأساسية 001 — الخطوط العربية");
     expect(html).toContain('data-testid="cloud-activate-all-btn"');

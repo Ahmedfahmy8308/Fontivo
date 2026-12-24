@@ -33,14 +33,16 @@ export interface NormalizedCloudManifest {
   source: "live" | "fallback";
 }
 
-export const CLOUD_MANIFEST_VERSION = "1.0.3";
-export const CLOUD_TOTAL_FONTS = 10939;
+export const CLOUD_MANIFEST_VERSION = "1.0.4";
+export const CLOUD_TOTAL_FONTS = 11580;
 export const CLOUD_TOTAL_FAMILIES = 4430;
-export const CLOUD_TOTAL_COMPRESSED_BYTES = 905982558;
-export const CLOUD_TOTAL_UNCOMPRESSED_BYTES = 1762816362;
+export const CLOUD_TOTAL_COMPRESSED_BYTES = 950250576;
+export const CLOUD_TOTAL_UNCOMPRESSED_BYTES = 1857447534;
 
 const RELEASE_BASE_URL =
   "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.3";
+const RELEASE_V104_BASE_URL =
+  "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.4";
 
 export function formatCloudBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0.00 MB";
@@ -63,8 +65,8 @@ const CATEGORY_LABELS: Record<
 };
 
 /**
- * Exact offline manifest aligned 1:1 with Fontivo-Fonts v1.0.3 GitHub Release:
- * 15 deterministic packs, 10,939 fonts, 4,430 families, 864.01 MB compressed.
+ * Exact offline manifest aligned 1:1 with Fontivo-Fonts v1.0.4 GitHub Release:
+ * 16 deterministic packs, 11,580 fonts, 4,430 families, 906.23 MB compressed.
  */
 export const VERIFIED_CLOUD_PACKAGES: CloudPackage[] = [
   {
@@ -396,6 +398,28 @@ export const VERIFIED_CLOUD_PACKAGES: CloudPackage[] = [
     descriptionAr:
       "الحزمة التكميلية متعددة اللغات (عربي، لاتيني، فارسي — 20 خطاً عبر 17 عائلة) لإتمام مكتبة فونتيفو المدققة من 10,939 خط.",
     downloadUrl: `${RELEASE_BASE_URL}/fontivo-essential-015.zip`,
+  },
+  {
+    id: "pack-essential-016",
+    name: "Essential Pack 016 — Essential Designer Bundle",
+    nameAr: "الحزمة الأساسية 016 — حزمة المصمم الأساسية (~800 خط)",
+    category: "multilingual",
+    categoryLabel: "Multilingual",
+    categoryLabelAr: "متعدد اللغات",
+    fontCount: 641,
+    familyCount: 139,
+    compressedBytes: 44268018,
+    compressedSize: formatCloudBytes(44268018),
+    uncompressedBytes: 94631172,
+    uncompressedSize: formatCloudBytes(94631172),
+    sha256: "26a8cfb9ed7d604b7f114113d55e1e839b1360bb025e376d9d9f6d315dd230cd",
+    version: "1.0.4",
+    fileName: "fontivo-essential-016.zip",
+    description:
+      "Curated Essential Designer Bundle (641 open-licensed fonts across 139 families: UI/UX, Branding, Editorial, Motion, Arabic & Dev) for instant 1-ZIP workstation setup.",
+    descriptionAr:
+      "حزمة المصمم الأساسية المدققة (641 خطاً مفتوح الترخيص عبر 139 عائلة: واجهات، هوية بصرية، موشن، عربي وبرمجة) للتنزيل والتثبيت السريع بملف مضغوط واحد.",
+    downloadUrl: `${RELEASE_V104_BASE_URL}/fontivo-essential-016.zip`,
   },
 ];
 

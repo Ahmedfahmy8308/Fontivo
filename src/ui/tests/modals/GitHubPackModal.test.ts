@@ -7,19 +7,20 @@ import GitHubPackModal, {
 } from "../../src/components/modals/GitHubPackModal";
 
 describe("GitHubPackModal & Cloud Packages Suite Tests", () => {
-  it("contains exactly 15 verified v1.0.3 cloud packages", () => {
-    expect(VERIFIED_CLOUD_PACKAGES.length).toBe(15);
+  it("contains exactly 16 verified v1.0.4 cloud packages", () => {
+    expect(VERIFIED_CLOUD_PACKAGES.length).toBe(16);
   });
 
-  it("guarantees unique IDs and valid v1.0.3 download URLs across all 15 packages", () => {
+  it("guarantees unique IDs and valid v1.0.3/v1.0.4 download URLs across all 16 packages", () => {
     const ids = new Set<string>();
     for (const pkg of VERIFIED_CLOUD_PACKAGES) {
       expect(pkg.id).toBeDefined();
       expect(ids.has(pkg.id)).toBe(false);
       ids.add(pkg.id);
 
+      const expectedTag = pkg.id === "pack-essential-016" ? "v1.0.4" : "v1.0.3";
       expect(pkg.downloadUrl).toContain(
-        "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.3/",
+        `https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/${expectedTag}/`,
       );
       expect(pkg.downloadUrl.endsWith(".zip")).toBe(true);
       expect(pkg.fontCount).toBeGreaterThan(0);
@@ -28,16 +29,16 @@ describe("GitHubPackModal & Cloud Packages Suite Tests", () => {
     }
   });
 
-  it("aggregates exact 10,939 real v1.0.3 fonts across all 15 packs", () => {
+  it("aggregates exact 11,580 real v1.0.4 fonts across all 16 packs", () => {
     const totalFonts = VERIFIED_CLOUD_PACKAGES.reduce(
       (sum, p) => sum + p.fontCount,
       0,
     );
-    expect(totalFonts).toBe(10939);
+    expect(totalFonts).toBe(11580);
     expect(totalFonts).not.toBe(10870);
   });
 
-  it("renders modal with real 10,939 / 864.01 MB metrics, flex-wrap category chips, and zero mock labels", () => {
+  it("renders modal with real 11,580 / 906.23 MB metrics, flex-wrap category chips, and zero mock labels", () => {
     const html = renderToString(
       React.createElement(GitHubPackModal, {
         isOpen: true,
@@ -46,8 +47,8 @@ describe("GitHubPackModal & Cloud Packages Suite Tests", () => {
       }),
     );
 
-    expect(html).toContain("10,939");
-    expect(html).toContain("864.01 MB");
+    expect(html).toContain("11,580");
+    expect(html).toContain("906.23 MB");
     expect(html).toContain("flex-wrap");
     expect(html).not.toContain("10,870");
     expect(html).not.toContain("459 MB");
@@ -68,7 +69,7 @@ describe("GitHubPackModal & Cloud Packages Suite Tests", () => {
     };
 
     handleDownloadAll();
-    expect(downloadQueue.length).toBe(14);
+    expect(downloadQueue.length).toBe(15);
     expect(downloadQueue).not.toContain("pack-essential-001");
   });
 });

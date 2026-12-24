@@ -564,7 +564,7 @@ pub fn handle_activate_category(
     );
 }
 
-fn sanitize_storage_segment(raw: &str, fallback: &str) -> String {
+pub(super) fn sanitize_storage_segment(raw: &str, fallback: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()
@@ -2272,7 +2272,7 @@ pub fn handle_catalog_download_all(
 /// Helper spawning a Turbo Multi-Threaded Permanent Install background job
 /// (installs into C:\Windows\Fonts + HKLM via on-demand UAC when `scope == "system"`,
 /// or directly into AppData User Fonts + HKCU when `scope == "user"`).
-fn spawn_turbo_install_job(
+pub(super) fn spawn_turbo_install_job(
     state: Arc<RwLock<AppState>>,
     targets: Vec<crate::engine::health::BatchFontTarget>,
     scope: String,
@@ -4343,7 +4343,7 @@ pub fn handle_refresh_manifest(req: Request, cors_origin: Header, json_header: H
             "releaseTag": format!("v{}", effective_latest),
             "hasUpdate": has_update,
             "googleFontsCount": google_fonts_count,
-            "totalFonts": manifest.total_fonts.unwrap_or(10939),
+            "totalFonts": manifest.total_fonts.unwrap_or(11580),
             "totalFamilies": manifest.total_families.unwrap_or(4430),
             "packCount": manifest.packs.len(),
             "manifest": manifest,

@@ -25,6 +25,7 @@ import {
   ChevronUp,
   Check,
   Zap,
+  FileArchive,
 } from "lucide-react";
 import {
   EssentialDesignerCatalogResponse,
@@ -578,6 +579,7 @@ export default function WindowsFontsView({
     "system" | "user"
   >("system");
   const [isInstallingEssential, setIsInstallingEssential] = useState(false);
+  const [isImportingZip, setIsImportingZip] = useState<boolean>(false);
 
   const fetchInstalledFonts = async () => {
     setLoading(true);
@@ -866,6 +868,75 @@ export default function WindowsFontsView({
     if (updated) {
       setActiveBatchJob(updated);
       syncBatchJobToOperationsBus(updated, isRtl);
+    }
+  };
+
+  const handleImportPrivateZip = async () => {
+    if (isImportingZip || isRestoring || isInstallingEssential) return;
+    setIsImportingZip(true);
+    try {
+      const pick = await safeFetchJson<any>("/api/dialogs/pick-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        timeoutMs: 60000,
+      });
+      if (!pick || !pick.success || !pick.path) {
+        setIsImportingZip(false);
+        return;
+      }
+
+      setShowRestoreModal(false);
+      setRestoreModalView("options");
+
+      const res = await safeFetchJson<any>("/api/fonts/import-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zipPath: pick.path,
+          installToWindows: true,
+          scope: "system",
+        }),
+        timeoutMs: 120000,
+      });
+
+      if (res && res.success) {
+        const imported = Number(res.importedCount ?? 0);
+        const families = Number(res.familiesCount ?? 0);
+        if (res.job) {
+          const normalized = normalizeBatchJobProgress(res.job);
+          setActiveBatchJob(normalized);
+          syncBatchJobToOperationsBus(normalized, isRtl);
+        }
+        setFeedback({
+          type: "success",
+          text: isRtl
+            ? `تم استيراد ${imported} خط عبر ${families} عائلة من "${res.zipName || "ZIP"}"${res.job ? " وجاري التثبيت في ويندوز..." : ""}`
+            : `Imported ${imported} fonts across ${families} families from "${res.zipName || "ZIP"}"${res.job ? " and installing into Windows..." : ""}`,
+        });
+        fetchInstalledFonts();
+        onRefreshStats?.();
+      } else {
+        setFeedback({
+          type: "error",
+          text:
+            res?.error ||
+            (isRtl
+              ? "فشل استيراد حزمة ZIP الخاصة."
+              : "Failed to import private ZIP font pack."),
+        });
+      }
+    } catch (e: any) {
+      setFeedback({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "فشل استيراد حزمة ZIP الخاصة."
+            : "Failed to import private ZIP font pack."),
+      });
+    } finally {
+      setIsImportingZip(false);
     }
   };
 
@@ -2121,7 +2192,21 @@ export default function WindowsFontsView({
                     </div>
                   </div>
 
-                  <div className="px-4 sm:px-6 py-3.5 border-t border-[var(--color-border)] flex items-center justify-end gap-3 shrink-0">
+                  <div className="px-4 sm:px-6 py-3.5 border-t border-[var(--color-border)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="win-import-private-zip-btn"
+                      onClick={handleImportPrivateZip}
+                      disabled={isImportingZip || isRestoring || isInstallingEssential}
+                      className="px-4 py-2 rounded-xl bg-[var(--color-action)]/15 hover:bg-[var(--color-action)]/25 border border-[var(--color-action)]/40 text-xs font-bold text-[var(--color-action)] flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <FileArchive className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isRtl
+                          ? "استيراد حزمة ZIP خاصة"
+                          : "Import Private .ZIP Pack"}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {

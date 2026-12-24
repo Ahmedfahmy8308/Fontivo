@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.3] - 2026-12-24
+
+### Added & Improved
+- **Cloud Pack #16 (`pack-essential-016` — Essential Designer 800) & Single-ZIP Fast Delivery (`cloudPackages.ts`, `manifest.rs`, `routes/fonts_lifecycle.rs`, `routes/essential_fonts.rs`)**:
+  - Added Cloud Pack #16 (`pack-essential-016`, 641 curated open-licensed fonts across 139 families, 44.27 MB compressed) hosted on `Fontivo-Fonts v1.0.4`, expanding the cloud catalog to **16 packs (11,580 fonts / 4,430 families)**.
+  - Upgraded the Essential Designer ~800 installer (`execute_essential_designer_install`) to use **local-first recursive discovery** across all managed folders followed by **single-ZIP fast delivery** of `fontivo-essential-016.zip` with live progress, SHA-256 verification, extraction into `Fonts/Packs/pack-essential-016`, and automatic cleanup, falling back to Google Fonts CSS2 only for any still-missing families.
+- **Local Private `.ZIP` Font Pack Importer (`routes/zip_import.rs`, `routes/dialogs.rs`, `CloudPacksView.tsx`, `WindowsFontsView.tsx`)**:
+  - Added native `.zip` file picker (`POST /api/dialogs/pick-zip`) and hardened importer (`POST /api/fonts/import-zip`) with Zip-Slip & zip-bomb guards, `__MACOSX`/hidden file filtering, magic-byte validation, SHA-256 deduplication, and organized storage under `%LOCALAPPDATA%\Fontivo\Fonts\Imported\`.
+  - Supports **Library Only** import or **Import + Install in Windows** (System UAC / User scope) with live `BatchJobProgressCard` telemetry from both Cloud Packs and Windows Fonts Restore & Manage.
+
+---
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed & Improved

@@ -19,6 +19,8 @@ import {
   Zap,
   HardDrive,
   Trash2,
+  FileArchive,
+  X,
 } from "lucide-react";
 import { safeFetchJson } from "../../utils/safeFetch";
 import {
@@ -179,6 +181,14 @@ export default function CloudPacksView({
     type: "success" | "error" | "info";
     text: string;
   } | null>(null);
+  const [pendingZipImport, setPendingZipImport] = useState<{
+    path: string;
+    fileName: string;
+  } | null>(null);
+  const [zipInstallScope, setZipInstallScope] = useState<"system" | "user">(
+    "system",
+  );
+  const [isImportingZip, setIsImportingZip] = useState<boolean>(false);
 
   const completedNotifiedRef = useRef<Set<string>>(new Set());
   const packagesRef = useRef<CloudPackage[]>(packages);
@@ -422,6 +432,98 @@ export default function CloudPacksView({
       });
     } catch {
       // ignore
+    }
+  };
+
+  const handlePickLocalZip = async () => {
+    if (isImportingZip) return;
+    setBannerMsg(null);
+    try {
+      const res = await safeFetchJson<any>("/api/dialogs/pick-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        timeoutMs: 60000,
+      });
+      if (res && res.success && res.path) {
+        const fallbackName =
+          String(res.path).split(/[/\\]/).pop() || "local-pack.zip";
+        setPendingZipImport({
+          path: res.path,
+          fileName: res.fileName || fallbackName,
+        });
+      }
+    } catch (e: any) {
+      setBannerMsg({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "تعذر فتح نافذة اختيار ملف ZIP."
+            : "Failed to open local ZIP file picker."),
+      });
+    }
+  };
+
+  const handleExecuteZipImport = async (installToWindows: boolean) => {
+    if (!pendingZipImport || isImportingZip) return;
+    setIsImportingZip(true);
+    setBannerMsg(null);
+    try {
+      const res = await safeFetchJson<any>("/api/fonts/import-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zipPath: pendingZipImport.path,
+          installToWindows,
+          scope: zipInstallScope,
+        }),
+        timeoutMs: 120000,
+      });
+      if (res && res.success) {
+        const imported = Number(res.importedCount ?? 0);
+        const families = Number(res.familiesCount ?? 0);
+        const dups = Number(res.skippedDuplicates ?? 0);
+        setPendingZipImport(null);
+        if (res.job) {
+          setActiveBatchJob(res.job);
+          syncBatchJobToOperationsBus(res.job, isRtl);
+        }
+        const dupNote =
+          dups > 0
+            ? isRtl
+              ? ` (تم تخطي ${dups} مكرر)`
+              : ` (${dups} duplicates skipped)`
+            : "";
+        setBannerMsg({
+          type: imported > 0 ? "success" : "info",
+          text: isRtl
+            ? `تم استيراد ${imported} خط عبر ${families} عائلة من "${res.zipName || pendingZipImport.fileName}"${dupNote}`
+            : `Imported ${imported} fonts across ${families} families from "${res.zipName || pendingZipImport.fileName}"${dupNote}`,
+        });
+        onRefreshLibrary?.();
+        onRefreshStats?.();
+      } else {
+        setBannerMsg({
+          type: "error",
+          text:
+            res?.error ||
+            (isRtl
+              ? "فشل استيراد حزمة ZIP المحلية."
+              : "Failed to import local ZIP font pack."),
+        });
+      }
+    } catch (e: any) {
+      setBannerMsg({
+        type: "error",
+        text:
+          e?.message ||
+          (isRtl
+            ? "فشل استيراد حزمة ZIP المحلية."
+            : "Failed to import local ZIP font pack."),
+      });
+    } finally {
+      setIsImportingZip(false);
     }
   };
 
@@ -1024,6 +1126,24 @@ export default function CloudPacksView({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
+              type="button"
+              data-testid="cloud-import-zip-btn"
+              onClick={handlePickLocalZip}
+              disabled={isImportingZip}
+              className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-header)] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              title={
+                isRtl
+                  ? "استيراد حزمة خطوط خاصة من ملف ZIP محلي على جهازك"
+                  : "Import a private local .ZIP font pack from your computer"
+              }
+            >
+              <FileArchive className="w-3.5 h-3.5 text-[var(--color-action)]" />
+              <span>
+                {isRtl ? "استيراد حزمة ZIP محلية" : "Import Local .ZIP Pack"}
+              </span>
+            </button>
+
+            <button
               onClick={handleOpenDownloadsFolder}
               className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-header)] flex items-center gap-1.5 transition cursor-pointer"
               title={
@@ -1074,6 +1194,106 @@ export default function CloudPacksView({
             </button>
           </div>
         </div>
+
+        {/* Local Private .ZIP Import Options Strip */}
+        {pendingZipImport && (
+          <div
+            data-testid="cloud-zip-import-strip"
+            className="p-3.5 sm:px-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-action)]/45 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--color-action)]/15 border border-[var(--color-action)]/30 flex items-center justify-center shrink-0">
+                <FileArchive className="w-4 h-4 text-[var(--color-action)]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--color-text-header)] truncate">
+                  {isRtl
+                    ? `حزمة ZIP جاهزة للاستيراد: ${pendingZipImport.fileName}`
+                    : `Ready to Import ZIP Pack: ${pendingZipImport.fileName}`}
+                </div>
+                <div
+                  dir="ltr"
+                  className="text-[11px] font-mono text-[var(--color-text-muted)] truncate"
+                >
+                  {pendingZipImport.path}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center rounded-xl bg-[var(--color-control)] border border-[var(--color-border)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setZipInstallScope("system")}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                    zipInstallScope === "system"
+                      ? "bg-[var(--color-action)] text-[#130C16]"
+                      : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
+                  }`}
+                >
+                  {isRtl ? "النظام (Windows)" : "System"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZipInstallScope("user")}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                    zipInstallScope === "user"
+                      ? "bg-[var(--color-action)] text-[#130C16]"
+                      : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
+                  }`}
+                >
+                  {isRtl ? "المستخدم (User)" : "User"}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-testid="cloud-zip-import-library-btn"
+                onClick={() => handleExecuteZipImport(false)}
+                disabled={isImportingZip}
+                className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-header)] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                {isImportingZip ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FolderOpen className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isRtl ? "استيراد للمكتبة فقط" : "Import to Library Only"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="cloud-zip-import-install-btn"
+                onClick={() => handleExecuteZipImport(true)}
+                disabled={isImportingZip}
+                className="h-9 px-3.5 rounded-xl bg-[var(--color-action)] hover:bg-[var(--color-action-hover)] text-[#130C16] text-xs font-black flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                {isImportingZip ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <HardDrive className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isRtl
+                    ? "استيراد + تثبيت دائم في ويندوز"
+                    : "Import + Install in Windows"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingZipImport(null)}
+                disabled={isImportingZip}
+                className="h-9 w-9 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-text-muted)] transition cursor-pointer"
+                title={isRtl ? "إلغاء" : "Cancel"}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Dedicated Batch Actions Strip for Downloaded Cloud Packs */}
         <div className="p-3.5 sm:px-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-3">

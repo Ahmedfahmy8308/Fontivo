@@ -198,3 +198,38 @@ pub fn handle_pick_directory(req: Request, cors_origin: Header, json_header: Hea
         );
     }
 }
+
+pub fn handle_pick_zip(req: Request, cors_origin: Header, json_header: Header) {
+    let file_opt = rfd::FileDialog::new()
+        .set_title("Select Local Font Pack (.ZIP)")
+        .add_filter("ZIP Archives", &["zip"])
+        .pick_file();
+
+    if let Some(file_path) = file_opt {
+        let path_str = file_path.to_string_lossy().to_string();
+        let file_name = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "path": path_str,
+                "fileName": file_name
+            }),
+            cors_origin,
+            json_header,
+        );
+    } else {
+        respond_json(
+            req,
+            200,
+            serde_json::json!({ "success": false, "cancelled": true }),
+            cors_origin,
+            json_header,
+        );
+    }
+}

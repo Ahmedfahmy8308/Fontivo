@@ -9,3 +9,4 @@ pub mod fonts_lifecycle;
 pub mod fonts_query;
 pub mod system;
 pub mod workspaces;
+pub mod zip_import;

@@ -245,6 +245,17 @@ fn pack_display_metadata(pack_id: &str, font_count: usize) -> (String, String, S
                 font_count
             ),
         ),
+        "pack-essential-016" => (
+            format!(
+                "Fontivo Essential Designer Bundle ({} Fonts)",
+                font_count
+            ),
+            "Multilingual".to_string(),
+            format!(
+                "Curated Essential Designer workstation bundle across UI/UX, Branding, Motion, Arabic, and Dev ({} fonts).",
+                font_count
+            ),
+        ),
         other => (
             format!("Fontivo Cloud Pack {} ({} Fonts)", other, font_count),
             "Multilingual".to_string(),
@@ -254,7 +265,7 @@ fn pack_display_metadata(pack_id: &str, font_count: usize) -> (String, String, S
 }
 
 impl FontPackManifest {
-    pub const EMBEDDED_LIBRARY_VERSION: &'static str = "1.0.3";
+    pub const EMBEDDED_LIBRARY_VERSION: &'static str = "1.0.4";
     pub const REMOTE_MANIFEST_URL: &'static str =
         "https://raw.githubusercontent.com/Ahmedfahmy8308/Fontivo-Fonts/main/Manifests/manifest.json";
     pub const REMOTE_RELEASES_API_URL: &'static str =
@@ -500,16 +511,16 @@ impl FontPackManifest {
         Ok(())
     }
 
-    /// Returns the exact v1.0.3 production Fontivo pack manifest (15 packs, 10,939 fonts,
-    /// 4,430 families, 905,982,558 bytes / 864.01 MB compressed).
+    /// Returns the exact v1.0.4 production Fontivo pack manifest (16 packs, 11,580 fonts,
+    /// 4,430 families, 950,250,576 bytes / 906.23 MB compressed).
     pub fn default_manifest() -> Self {
         Self {
             schema_version: 1,
-            library_version: "1.0.3".to_string(),
-            total_fonts: Some(10939),
+            library_version: "1.0.4".to_string(),
+            total_fonts: Some(11580),
             total_families: Some(4430),
-            total_compressed_size: Some(905982558),
-            total_uncompressed_size: Some(1762816362),
+            total_compressed_size: Some(950250576),
+            total_uncompressed_size: Some(1857447534),
             packs: vec![
                 FontPackItem {
                     id: "pack-essential-001".to_string(),
@@ -705,6 +716,19 @@ impl FontPackManifest {
                     font_count: 20,
                     category: Some("Multilingual".to_string()),
                     description: Some("Supplemental bilingual Arabic, Latin, and Persian bundle (20 fonts).".to_string()),
+                },
+                FontPackItem {
+                    id: "pack-essential-016".to_string(),
+                    name: "Fontivo Essential Designer Bundle (641 Fonts)".to_string(),
+                    version: "1.0.4".to_string(),
+                    download_url: "https://github.com/Ahmedfahmy8308/Fontivo-Fonts/releases/download/v1.0.4/fontivo-essential-016.zip".to_string(),
+                    file_name: "fontivo-essential-016.zip".to_string(),
+                    compressed_size: 44268018,
+                    uncompressed_size: 94631172,
+                    sha256: "26a8cfb9ed7d604b7f114113d55e1e839b1360bb025e376d9d9f6d315dd230cd".to_string(),
+                    font_count: 641,
+                    category: Some("Multilingual".to_string()),
+                    description: Some("Curated Essential Designer workstation bundle across UI/UX, Branding, Motion, Arabic, and Dev (641 fonts).".to_string()),
                 },
             ],
         }

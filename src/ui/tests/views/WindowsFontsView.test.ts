@@ -571,5 +571,16 @@ describe("WindowsFontsView Component & Logic Tests", () => {
     expect(doneHtmlAr).toContain(
       "Download failed or no valid font files returned",
     );
+
+    // 3. Restore & Manage modal includes Import Private .ZIP Pack button
+    const modalHtmlAr = renderToString(
+      React.createElement(WindowsFontsView, {
+        isRtl: true,
+        initialShowRestoreModal: true,
+        initialRestoreModalView: "options",
+      }),
+    );
+    expect(modalHtmlAr).toContain('data-testid="win-import-private-zip-btn"');
+    expect(modalHtmlAr).toContain("استيراد حزمة ZIP خاصة");
   });
 });

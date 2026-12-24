@@ -1154,9 +1154,9 @@ fn execute_essential_designer_install(
     });
 
     // =========================================================================
-    // STEP 2 / 3: Parallel download missing families (up to 4 concurrent threads)
+    // STEP 2 / 3: Fast single-ZIP Pack #16 delivery, then Google Fonts fallback
     // =========================================================================
-    let missing_families: Vec<String> = selected_families
+    let mut missing_families: Vec<String> = selected_families
         .iter()
         .filter(|fam| {
             !installed_families_present.contains(fam.as_str())
@@ -1170,6 +1170,114 @@ fn execute_essential_designer_install(
     let did_download_phase = !missing_families.is_empty() && install_targets.len() < max_fonts;
 
     if did_download_phase && !cancel_flag.load(Ordering::Relaxed) {
+        let pack_016_dir = state_data_dir
+            .join("Fonts")
+            .join("Packs")
+            .join("pack-essential-016");
+        let pack_016_alt_dir = LibraryStorageManager::get_packs_dir().join("pack-essential-016");
+        let pack_016_already_extracted = [pack_016_dir.as_path(), pack_016_alt_dir.as_path()]
+            .iter()
+            .any(|d| d.is_dir() && !scan_managed_font_dirs_recursive(&[d.to_path_buf()]).is_empty());
+
+        if !pack_016_already_extracted {
+            if let Ok(extracted_paths) = download_and_extract_pack_016(
+                job_id,
+                &state,
+                &pack_016_dir,
+                &state_data_dir,
+                &cancel_flag,
+                local_files_count,
+                already_installed_families_count,
+                started,
+            ) {
+                let mut pack_candidates: HashMap<&'static str, Vec<LocalFontCandidate>> =
+                    HashMap::new();
+                for gp in extracted_paths {
+                    if !gp.is_file() || !is_font_file_ext(&gp) || !is_valid_font_header(&gp) {
+                        continue;
+                    }
+                    let stem = gp.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let parent_name = gp
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    let Some((canonical, _)) = match_essential_designer_family(stem, parent_name)
+                        .or_else(|| match_essential_designer_family(stem, ""))
+                    else {
+                        continue;
+                    };
+                    if !selected_family_set.contains(canonical) {
+                        continue;
+                    }
+                    let (weight, is_italic) = GoogleFontsManager::parse_style_weight_italic(stem);
+                    let is_var =
+                        stem.contains('[') || stem.to_ascii_lowercase().contains("variable");
+                    let display_name = stem.replace('-', " ");
+                    let raw_name = gp
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("font.ttf")
+                        .to_string();
+                    pack_candidates
+                        .entry(canonical)
+                        .or_default()
+                        .push(LocalFontCandidate {
+                            id: 0,
+                            path: gp,
+                            display_name,
+                            raw_name,
+                            weight,
+                            is_italic,
+                            is_variable: is_var,
+                        });
+                }
+
+                for fam in &missing_families {
+                    if install_targets.len() >= max_fonts {
+                        break;
+                    }
+                    if let Some(cands) = pack_candidates.remove(fam.as_str()) {
+                        let selected_cands = select_lightweight_family_files(
+                            cands,
+                            &installed_filenames_lower,
+                            per_family_cap,
+                        );
+                        if !selected_cands.is_empty() {
+                            families_with_local_files.insert(fam.clone());
+                        }
+                        for cand in selected_cands {
+                            if install_targets.len() >= max_fonts {
+                                break;
+                            }
+                            if let Some(fname) = cand.path.file_name().and_then(|f| f.to_str()) {
+                                let low = fname.to_ascii_lowercase();
+                                if queued_fnames_lower.insert(low) {
+                                    downloaded_files_count += 1;
+                                    install_targets.push(BatchFontTarget {
+                                        id: cand.id,
+                                        path: cand.path.to_string_lossy().to_string(),
+                                        display_name: cand.display_name,
+                                        raw_name: cand.raw_name,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                missing_families.retain(|fam| {
+                    !installed_families_present.contains(fam.as_str())
+                        && !families_with_local_files.contains(fam.as_str())
+                });
+            }
+        }
+    }
+
+    if !missing_families.is_empty()
+        && install_targets.len() < max_fonts
+        && !cancel_flag.load(Ordering::Relaxed)
+    {
         let total_missing = missing_families.len();
         update_batch_job(job_id, |p| {
             p.step_index = Some(2);
@@ -1330,7 +1438,7 @@ fn execute_essential_designer_install(
         let downloaded_paths = collected_downloads
             .into_inner()
             .unwrap_or_else(|e| e.into_inner());
-        downloaded_files_count = downloaded_paths.len();
+        downloaded_files_count += downloaded_paths.len();
         failed_families = failed_families_shared
             .into_inner()
             .unwrap_or_else(|e| e.into_inner());
@@ -1901,6 +2009,152 @@ pub fn handle_install_essential_designer(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn download_and_extract_pack_016(
+    job_id: &str,
+    state: &Arc<RwLock<AppState>>,
+    pack_016_dir: &Path,
+    state_data_dir: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    local_files_count: usize,
+    already_installed_families_count: usize,
+    started: Instant,
+) -> Result<Vec<PathBuf>, String> {
+    use std::io::{Read, Write};
+
+    let (manifest, _, _) = crate::engine::FontPackManifest::fetch_remote_or_default();
+    let pack = manifest
+        .packs
+        .into_iter()
+        .find(|p| p.id == "pack-essential-016")
+        .or_else(|| {
+            crate::engine::FontPackManifest::default_manifest()
+                .packs
+                .into_iter()
+                .find(|p| p.id == "pack-essential-016")
+        })
+        .ok_or_else(|| "pack-essential-016 not found in manifest".to_string())?;
+
+    let cache_dir = state_data_dir.join("Cache").join("PackArchives");
+    fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    let part_file = cache_dir.join("fontivo-essential-016.zip.part");
+
+    update_batch_job(job_id, |p| {
+        p.step_index = Some(2);
+        p.step_total = Some(3);
+        p.phase = "downloading".to_string();
+        p.percent = 6;
+        p.local_ready_count = Some(local_files_count);
+        p.already_installed_count = Some(already_installed_families_count);
+        p.current_font = "pack-essential-016.zip".to_string();
+        p.message = "Step 2/3: Downloading Essential Designer Pack #16 (single ZIP bundle)...".to_string();
+    });
+
+    let agent = ureq::builder()
+        .timeout_connect(Duration::from_secs(25))
+        .timeout_read(Duration::from_secs(180))
+        .build();
+    let resp = agent
+        .get(&pack.download_url)
+        .set("User-Agent", "Fontivo-App/1.2.3")
+        .call()
+        .map_err(|e| format!("Pack #16 download failed: {}", e))?;
+
+    let total_bytes = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(pack.compressed_size);
+
+    let mut reader = resp.into_reader();
+    let mut out = fs::File::create(&part_file).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 65_536];
+    let mut downloaded: u64 = 0;
+    let mut last_tick = Instant::now();
+
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            drop(out);
+            let _ = fs::remove_file(&part_file);
+            return Err("Cancelled".to_string());
+        }
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        downloaded += n as u64;
+        if last_tick.elapsed().as_millis() >= 200 {
+            last_tick = Instant::now();
+            let pct = if total_bytes > 0 {
+                6 + ((downloaded as f64 / total_bytes as f64) * 29.0).round() as u8
+            } else {
+                20
+            };
+            let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+            let mb_total = total_bytes.max(1) as f64 / (1024.0 * 1024.0);
+            update_batch_job(job_id, |p| {
+                p.percent = pct.min(35);
+                p.elapsed_seconds = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+                p.message = format!(
+                    "Step 2/3: Downloading Essential Designer Pack #16 ({:.1} / {:.1} MB)...",
+                    mb_done, mb_total
+                );
+            });
+        }
+    }
+    drop(out);
+
+    update_batch_job(job_id, |p| {
+        p.phase = "verifying".to_string();
+        p.percent = 36;
+        p.message = "Step 2/3: Verifying Pack #16 SHA-256 & extracting...".to_string();
+    });
+
+    match crate::engine::DownloadManager::verify_sha256(&part_file, &pack.sha256) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_file(&part_file);
+            return Err("Pack #16 SHA-256 verification failed".to_string());
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&part_file);
+            return Err(e);
+        }
+    }
+
+    let archive_file = fs::File::open(&part_file).map_err(|e| e.to_string())?;
+    let report = crate::engine::SafeZipExtractor::extract(
+        archive_file,
+        pack_016_dir,
+        Some(pack.uncompressed_size * 2 + (100 * 1024 * 1024)),
+        Some(50_000),
+        |_, _, _| {},
+    );
+    let _ = fs::remove_file(&part_file);
+
+    let report = report?;
+    let font_paths: Vec<PathBuf> = report
+        .extracted_files
+        .into_iter()
+        .filter(|p| is_font_file_ext(p) && is_valid_font_header(p))
+        .collect();
+
+    if !font_paths.is_empty() {
+        let _ = index_downloaded_fonts_into_state(state, &font_paths);
+    }
+
+    update_batch_job(job_id, |p| {
+        p.percent = 45;
+        p.downloaded_count = Some(font_paths.len());
+        p.message = format!(
+            "Step 2/3: Extracted {} fonts from Essential Designer Pack #16.",
+            font_paths.len()
+        );
+    });
+
+    Ok(font_paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2237,6 +2491,29 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_pack_016_layout_discovered_locally_under_packs_dir() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fontivo_pack016_test_{}", uniq));
+        let p016 = root
+            .join("Fonts")
+            .join("Packs")
+            .join("pack-essential-016")
+            .join("ui_ux")
+            .join("Inter")
+            .join("Inter-Regular.ttf");
+        fs::create_dir_all(p016.parent().unwrap()).unwrap();
+        fs::write(&p016, [0x00u8, 0x01, 0x00, 0x00, 0x00, 0x0A]).unwrap();
+
+        let roots = collect_managed_local_font_dirs(&root);
+        let discovered = scan_managed_font_dirs_recursive(&roots);
+        assert!(discovered.iter().any(|p| p == &p016));
         let _ = fs::remove_dir_all(&root);
     }
 }
