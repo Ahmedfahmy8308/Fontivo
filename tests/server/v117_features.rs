@@ -229,3 +229,95 @@ fn test_catalog_batch_activate_install_uninstall_endpoints() {
 
     let _ = fs::remove_dir_all(&temp_data);
 }
+
+#[test]
+fn test_async_batch_jobs_lifecycle_and_multithreaded_api_concurrency() {
+    let temp_data = make_temp_dir("fontivo_v120_batch_jobs");
+    let (base, _state) = start_isolated_server(&temp_data);
+
+    // 1. Unknown batch job returns 404
+    let missing = ureq::get(&format!("{}/api/batch-jobs/does-not-exist", base)).call();
+    match missing {
+        Err(ureq::Error::Status(404, _)) => {}
+        other => panic!("expected 404 for unknown batch job, got {:?}", other),
+    }
+
+    // 2. Async catalog install with empty library immediately returns a completed job
+    let resp = resp_json(
+        ureq::post(&format!("{}/api/catalog/install-all", base))
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "async": true, "scope": "system" }).to_string())
+            .expect("POST /api/catalog/install-all async should succeed"),
+    );
+    assert_eq!(resp["success"], true);
+    assert_eq!(resp["async"], true);
+    let job_id = resp["jobId"]
+        .as_str()
+        .expect("async response must include jobId")
+        .to_string();
+    assert!(job_id.starts_with("batch-install_all_system-"));
+
+    let status_resp = resp_json(
+        ureq::get(&format!("{}/api/batch-jobs/{}", base, job_id))
+            .call()
+            .expect("GET /api/batch-jobs/<id> should succeed"),
+    );
+    assert_eq!(status_resp["success"], true);
+    assert_eq!(status_resp["job"]["jobId"], job_id);
+    assert_eq!(status_resp["job"]["status"], "completed");
+    assert_eq!(status_resp["job"]["percent"], 100);
+
+    // 3. Batch jobs appear in both /api/batch-jobs and unified /api/system/operations
+    let list_resp = resp_json(
+        ureq::get(&format!("{}/api/batch-jobs", base))
+            .call()
+            .expect("GET /api/batch-jobs should succeed"),
+    );
+    assert_eq!(list_resp["success"], true);
+    assert!(list_resp["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|j| j["jobId"] == job_id));
+
+    let ops_resp = resp_json(
+        ureq::get(&format!("{}/api/system/operations", base))
+            .call()
+            .expect("GET /api/system/operations should succeed"),
+    );
+    assert!(ops_resp["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["id"] == job_id));
+
+    // 4. Multi-threaded API pool handles parallel requests cleanly without blocking
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let base_c = base.clone();
+        handles.push(std::thread::spawn(move || {
+            let r = ureq::get(&format!("{}/api/batch-jobs", base_c))
+                .call()
+                .expect("concurrent GET /api/batch-jobs must succeed");
+            assert_eq!(r.status(), 200);
+        }));
+    }
+    for h in handles {
+        h.join().expect("worker thread panicked");
+    }
+
+    // 5. Async catalog uninstall & activate endpoints return valid batch jobs
+    for ep in ["/api/catalog/uninstall-all", "/api/catalog/activate-all"] {
+        let r = resp_json(
+            ureq::post(&format!("{}{}", base, ep))
+                .set("Content-Type", "application/json")
+                .send_string(&serde_json::json!({ "async": true }).to_string())
+                .unwrap_or_else(|e| panic!("POST {} async failed: {:?}", ep, e)),
+        );
+        assert_eq!(r["success"], true);
+        assert_eq!(r["async"], true);
+        assert!(r["jobId"].as_str().is_some());
+    }
+
+    let _ = fs::remove_dir_all(&temp_data);
+}

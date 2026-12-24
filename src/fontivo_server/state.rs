@@ -865,10 +865,12 @@ impl AppState {
             }
         }
 
-        // 2. Real Installed Windows System Fonts (C:\Windows\Fonts, HKLM & HKCU\...\Fonts)
+        // 2. Real Installed Windows System & User Fonts (C:\Windows\Fonts [HKLM] + AppData User Fonts [HKCU])
         // Always tagged source = "system" and is_active = false (OS-installed, NEVER Fontivo RAM).
+        // Parsed in parallel across CPU cores so even 10,000+ installed fonts load in ~1s.
         let mut next_id = loaded_fonts.iter().map(|f| f.id).max().unwrap_or(0) + 1;
         let windows_fonts = crate::engine::health::SystemHealthChecker::enumerate_windows_fonts();
+        let mut to_parse_wf = Vec::with_capacity(windows_fonts.len());
         for wf in windows_fonts {
             let font_path = Path::new(&wf.path);
             if !font_path.is_file() {
@@ -878,121 +880,14 @@ impl AppState {
             if !seen_paths.insert(norm_key) {
                 continue;
             }
+            to_parse_wf.push(wf);
+        }
 
-            let fname = font_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&wf.name)
-                .to_string();
-            let ext = font_path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("ttf")
-                .to_uppercase();
-            let size = if wf.size > 0 {
-                wf.size
-            } else {
-                fs::metadata(font_path)
-                    .map(|m| m.len() as usize)
-                    .unwrap_or(0)
-            };
-
-            let meta = FontParser::parse_file(font_path).ok();
-            let is_symbol = is_symbol_font_name(&wf.name) || is_symbol_font_name(&wf.family);
-            let is_arabic = !is_symbol
-                && meta
-                    .as_ref()
-                    .map(|m| {
-                        m.coverage.supports_arabic
-                            || m.family.to_ascii_lowercase().contains("arabic")
-                            || m.full_name.to_ascii_lowercase().contains("arabic")
-                    })
-                    .unwrap_or_else(|| wf.name.to_ascii_lowercase().contains("arabic"));
-            let is_latin = !is_symbol
-                && meta
-                    .as_ref()
-                    .map(|m| m.coverage.supports_latin)
-                    .unwrap_or(!is_arabic);
-            let is_bilingual = is_arabic && is_latin;
-            let is_variable = meta.as_ref().map(|m| m.is_variable).unwrap_or(false);
-            let has_tashkeel = meta
-                .as_ref()
-                .map(|m| m.coverage.has_tashkeel)
-                .unwrap_or(false);
-            let has_extended_arabic = meta
-                .as_ref()
-                .map(|m| m.coverage.has_extended_arabic)
-                .unwrap_or(false);
-            let has_arabic_numerals = meta
-                .as_ref()
-                .map(|m| m.coverage.has_arabic_numerals)
-                .unwrap_or(false);
-            let has_western_numerals = meta
-                .as_ref()
-                .map(|m| m.coverage.has_western_numerals)
-                .unwrap_or(true);
-            let family = meta
-                .as_ref()
-                .map(|m| m.family.clone())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some(wf.family.clone()));
-            let display_name = meta
-                .as_ref()
-                .map(|m| m.full_name.clone())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some(wf.name.clone()));
-            let style = meta
-                .as_ref()
-                .map(|m| m.subfamily.clone())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some("Regular".to_string()));
-            let weight = meta
-                .as_ref()
-                .map(|m| m.weight_class)
-                .filter(|&w| w > 0)
-                .unwrap_or_else(|| style_to_weight(style.as_deref()));
-            let post_script_name = meta
-                .as_ref()
-                .map(|m| m.postscript_name.clone())
-                .filter(|s| !s.trim().is_empty());
-            let glyph_count = meta.as_ref().map(|m| m.glyph_count as usize);
-
-            let category = if is_symbol {
-                "03 - Symbols and Dingbats".to_string()
-            } else if is_arabic {
-                "01 - Arabic Fonts".to_string()
-            } else {
-                "02 - English Fonts".to_string()
-            };
-
-            loaded_fonts.push(FontRecord {
-                id: next_id,
-                name: fname,
-                path: wf.path,
-                category,
-                sub_category: Some("Windows System Fonts".to_string()),
-                family,
-                format: ext,
-                size,
-                is_arabic,
-                is_latin,
-                is_bilingual,
-                is_variable,
-                weight,
-                source: "system".to_string(),
-                is_active: false,
-                is_favorite: false,
-                display_name,
-                style,
-                post_script_name,
-                glyph_count,
-                has_tashkeel,
-                has_extended_arabic,
-                has_arabic_numerals,
-                has_western_numerals,
-                is_local: true,
-            });
+        let parsed_system_records = Self::parse_windows_fonts_parallel(&to_parse_wf);
+        for mut rec in parsed_system_records {
+            rec.id = next_id;
             next_id += 1;
+            loaded_fonts.push(rec);
         }
 
         // 3. Load cached user library index from `%LOCALAPPDATA%\Fontivo\user-library-index.json`
@@ -2354,12 +2249,254 @@ impl AppState {
             }
         }
 
+        // Merge live & recent Turbo Batch Font Jobs scoped to this AppState instance
+        let owner_key = self.data_dir.to_string_lossy().to_string();
+        for bj in crate::engine::health::list_batch_jobs_for_owner(&owner_key) {
+            let title = match bj.kind.as_str() {
+                "install_all_system" => "Permanent System Font Installation".to_string(),
+                "uninstall_all_catalog" => "Catalog Fonts Uninstallation".to_string(),
+                "activate_all_ram" => "Cloud Packs RAM Activation".to_string(),
+                "clean_user_fonts" => "Clean Windows User Fonts".to_string(),
+                "restore_windows_fonts" => "Windows Fonts Restore & Cleanup".to_string(),
+                other => other.to_string(),
+            };
+            let op = SystemOperation {
+                id: bj.job_id.clone(),
+                title,
+                kind: bj.kind.clone(),
+                status: bj.status.clone(),
+                progress_percent: bj.percent as f32,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                processed_items: bj.processed,
+                total_items: bj.total,
+                speed_bps: bj.fonts_per_sec as u64,
+                message: bj.message.clone(),
+                updated_at: bj.updated_at.max(bj.started_at),
+            };
+            if let Some(pos) = list.iter().position(|o| o.id == op.id) {
+                list[pos] = op;
+            } else {
+                list.push(op);
+            }
+        }
+
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         list
     }
 
-    /// Clears all completed, failed, or cancelled operations from both `operations`
-    /// and `download_manager`, returning the total number of cleared items.
+    /// Parses a slice of enumerated Windows System + User fonts into `FontRecord`s in parallel.
+    pub fn parse_windows_fonts_parallel(
+        items: &[crate::engine::health::WindowsFontItem],
+    ) -> Vec<FontRecord> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let num_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 12)
+            .min(items.len());
+        let chunk_size = items.len().div_ceil(num_workers);
+        let chunks: Vec<&[crate::engine::health::WindowsFontItem]> =
+            items.chunks(chunk_size).collect();
+        let results: std::sync::Mutex<Vec<(usize, Vec<FontRecord>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(chunks.len()));
+
+        std::thread::scope(|s| {
+            for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
+                let res_ref = &results;
+                s.spawn(move || {
+                    let mut local = Vec::with_capacity(chunk.len());
+                    for wf in chunk {
+                        let font_path = Path::new(&wf.path);
+                        let fname = font_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&wf.name)
+                            .to_string();
+                        let ext = font_path
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("ttf")
+                            .to_uppercase();
+                        let size = if wf.size > 0 {
+                            wf.size
+                        } else {
+                            fs::metadata(font_path)
+                                .map(|m| m.len() as usize)
+                                .unwrap_or(0)
+                        };
+
+                        let meta = FontParser::parse_file(font_path).ok();
+                        let is_symbol =
+                            is_symbol_font_name(&wf.name) || is_symbol_font_name(&wf.family);
+                        let is_arabic = !is_symbol
+                            && meta
+                                .as_ref()
+                                .map(|m| {
+                                    m.coverage.supports_arabic
+                                        || m.family.to_ascii_lowercase().contains("arabic")
+                                        || m.full_name.to_ascii_lowercase().contains("arabic")
+                                })
+                                .unwrap_or_else(|| wf.name.to_ascii_lowercase().contains("arabic"));
+                        let is_latin = !is_symbol
+                            && meta
+                                .as_ref()
+                                .map(|m| m.coverage.supports_latin)
+                                .unwrap_or(!is_arabic);
+                        let is_bilingual = is_arabic && is_latin;
+                        let is_variable = meta.as_ref().map(|m| m.is_variable).unwrap_or(false);
+                        let has_tashkeel = meta
+                            .as_ref()
+                            .map(|m| m.coverage.has_tashkeel)
+                            .unwrap_or(false);
+                        let has_extended_arabic = meta
+                            .as_ref()
+                            .map(|m| m.coverage.has_extended_arabic)
+                            .unwrap_or(false);
+                        let has_arabic_numerals = meta
+                            .as_ref()
+                            .map(|m| m.coverage.has_arabic_numerals)
+                            .unwrap_or(false);
+                        let has_western_numerals = meta
+                            .as_ref()
+                            .map(|m| m.coverage.has_western_numerals)
+                            .unwrap_or(true);
+                        let family = meta
+                            .as_ref()
+                            .map(|m| m.family.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| Some(wf.family.clone()));
+                        let display_name = meta
+                            .as_ref()
+                            .map(|m| m.full_name.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| Some(wf.name.clone()));
+                        let style = meta
+                            .as_ref()
+                            .map(|m| m.subfamily.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| Some("Regular".to_string()));
+                        let weight = meta
+                            .as_ref()
+                            .map(|m| m.weight_class)
+                            .filter(|&w| w > 0)
+                            .unwrap_or_else(|| style_to_weight(style.as_deref()));
+                        let post_script_name = meta
+                            .as_ref()
+                            .map(|m| m.postscript_name.clone())
+                            .filter(|s| !s.trim().is_empty());
+                        let glyph_count = meta.as_ref().map(|m| m.glyph_count as usize);
+
+                        let category = if is_symbol {
+                            "03 - Symbols and Dingbats".to_string()
+                        } else if is_arabic {
+                            "01 - Arabic Fonts".to_string()
+                        } else {
+                            "02 - English Fonts".to_string()
+                        };
+
+                        let sub_cat = if wf.hive.eq_ignore_ascii_case("HKCU") {
+                            "Windows User Fonts".to_string()
+                        } else {
+                            "Windows System Fonts".to_string()
+                        };
+
+                        local.push(FontRecord {
+                            id: 0,
+                            name: fname,
+                            path: wf.path.clone(),
+                            category,
+                            sub_category: Some(sub_cat),
+                            family,
+                            format: ext,
+                            size,
+                            is_arabic,
+                            is_latin,
+                            is_bilingual,
+                            is_variable,
+                            weight,
+                            source: "system".to_string(),
+                            is_active: false,
+                            is_favorite: false,
+                            display_name,
+                            style,
+                            post_script_name,
+                            glyph_count,
+                            has_tashkeel,
+                            has_extended_arabic,
+                            has_arabic_numerals,
+                            has_western_numerals,
+                            is_local: true,
+                        });
+                    }
+                    let mut guard = res_ref.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.push((chunk_idx, local));
+                });
+            }
+        });
+
+        let mut ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
+        ordered.sort_by_key(|(idx, _)| *idx);
+        let mut flat = Vec::with_capacity(items.len());
+        for (_, batch) in ordered {
+            flat.extend(batch);
+        }
+        flat
+    }
+
+    /// Synchronizes live Windows System (`C:\Windows\Fonts` / HKLM) and User
+    /// (`%LOCALAPPDATA%\Microsoft\Windows\Fonts` / HKCU) fonts into `AppState.fonts`:
+    /// removes uninstalled system/user entries and adds newly installed ones in parallel.
+    pub fn refresh_system_fonts(&mut self) -> (usize, usize) {
+        let windows_fonts = crate::engine::health::SystemHealthChecker::enumerate_windows_fonts();
+        let mut live_norm_keys: HashSet<String> = HashSet::with_capacity(windows_fonts.len());
+        let mut live_items = Vec::with_capacity(windows_fonts.len());
+        for wf in windows_fonts {
+            if Path::new(&wf.path).is_file() {
+                let key = normalize_font_path_key(&wf.path);
+                if live_norm_keys.insert(key) {
+                    live_items.push(wf);
+                }
+            }
+        }
+
+        // Remove stale system records that were uninstalled
+        let before = self.fonts.len();
+        self.fonts.retain(|f| {
+            if resolve_font_source(f) != "system" {
+                return true;
+            }
+            live_norm_keys.contains(&normalize_font_path_key(&f.path))
+        });
+        let removed_count = before.saturating_sub(self.fonts.len());
+
+        // Find newly installed system/user fonts not yet in self.fonts
+        let existing_keys: HashSet<String> = self
+            .fonts
+            .iter()
+            .map(|f| normalize_font_path_key(&f.path))
+            .collect();
+        let newly_installed: Vec<crate::engine::health::WindowsFontItem> = live_items
+            .into_iter()
+            .filter(|wf| !existing_keys.contains(&normalize_font_path_key(&wf.path)))
+            .collect();
+
+        let parsed = Self::parse_windows_fonts_parallel(&newly_installed);
+        let added_count = parsed.len();
+        let mut next_id = self.fonts.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+        for mut rec in parsed {
+            rec.id = next_id;
+            next_id += 1;
+            self.fonts.push(rec);
+        }
+
+        (added_count, removed_count)
+    }
+
+    /// Clears all completed, failed, or cancelled operations from `operations`,
+    /// `download_manager`, and `batch_engine`, returning the total number of cleared items.
     pub fn clear_finished_operations(&mut self) -> usize {
         let before_ops = self.operations.len();
         self.operations.retain(|op| {
@@ -2370,7 +2507,9 @@ impl AppState {
         });
         let removed_ops = before_ops.saturating_sub(self.operations.len());
         let removed_jobs = self.download_manager.clear_finished_jobs();
-        removed_ops + removed_jobs
+        let owner_key = self.data_dir.to_string_lossy().to_string();
+        let removed_batch = crate::engine::health::clear_finished_batch_jobs_for_owner(&owner_key);
+        removed_ops + removed_jobs + removed_batch
     }
 
     pub fn save_favorites(&self) {

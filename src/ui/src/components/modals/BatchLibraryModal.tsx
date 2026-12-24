@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Zap,
   Download,
@@ -12,6 +12,14 @@ import {
   Flame,
   Database,
 } from "lucide-react";
+import {
+  BatchJobProgress,
+  isBatchJobActive,
+  fetchBatchJob,
+  cancelBatchJob,
+  syncBatchJobToOperationsBus,
+} from "../../utils/batchJobs";
+import BatchJobProgressCard from "../common/BatchJobProgressCard";
 
 export default function BatchLibraryModal({
   isOpen,
@@ -25,6 +33,40 @@ export default function BatchLibraryModal({
   const [loadingAction, setLoadingAction] = useState<any>(null);
   const [statusMessage, setStatusMessage] = useState<any>(null);
   const [customFolderPath, setCustomFolderPath] = useState("");
+  const [activeBatchJob, setActiveBatchJob] =
+    useState<BatchJobProgress | null>(null);
+  const [isCancellingJob, setIsCancellingJob] = useState(false);
+
+  useEffect(() => {
+    if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
+    const jobId = activeBatchJob.jobId;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      const updated = await fetchBatchJob(jobId);
+      if (cancelled || !updated) return;
+      setActiveBatchJob(updated);
+      syncBatchJobToOperationsBus(updated, isRtl);
+      if (!isBatchJobActive(updated)) {
+        window.clearInterval(timer);
+        setLoadingAction(null);
+        setIsCancellingJob(false);
+        setStatusMessage({
+          type:
+            updated.status === "failed"
+              ? "error"
+              : updated.status === "cancelled"
+                ? "info"
+                : "success",
+          text: updated.message,
+        });
+        if (onRefresh) onRefresh();
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeBatchJob?.jobId, activeBatchJob?.status, isRtl]);
 
   const customFolders = React.useMemo(() => {
     const map = new Map<
@@ -68,6 +110,7 @@ export default function BatchLibraryModal({
   const handleBatchOperation = async (actionType, endpoint, payload = {}) => {
     setLoadingAction(actionType);
     setStatusMessage(null);
+    let keepLoadingForAsyncJob = false;
     try {
       const res = await fetch(`/api${endpoint}`, {
         method: "POST",
@@ -75,6 +118,18 @@ export default function BatchLibraryModal({
         body: JSON.stringify(payload),
       });
       const data = await res.json();
+      if (data.success !== false && data.async && data.job) {
+        const job: BatchJobProgress = data.job;
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (isBatchJobActive(job)) {
+          keepLoadingForAsyncJob = true;
+        } else {
+          setStatusMessage({ type: "success", text: job.message });
+          if (onRefresh) onRefresh();
+        }
+        return;
+      }
       if (data.success !== false) {
         setStatusMessage({
           type: "success",
@@ -98,7 +153,9 @@ export default function BatchLibraryModal({
     } catch (e) {
       setStatusMessage({ type: "error", text: e.message });
     } finally {
-      setLoadingAction(null);
+      if (!keepLoadingForAsyncJob) {
+        setLoadingAction(null);
+      }
     }
   };
 
@@ -297,7 +354,10 @@ export default function BatchLibraryModal({
               {/* Install All Permanent */}
               <button
                 onClick={() =>
-                  handleBatchOperation("installAll", "/install-all-library")
+                  handleBatchOperation("installAll", "/install-all-library", {
+                    async: true,
+                    scope: "system",
+                  })
                 }
                 disabled={loadingAction}
                 className="p-4 rounded-2xl bg-[var(--color-back-card)] hover:bg-[var(--color-back-card-hover)] border border-[var(--color-border)] hover:border-[var(--color-action)] text-left rtl:text-right transition flex items-start gap-3.5 group cursor-pointer shadow-xs"
@@ -311,16 +371,32 @@ export default function BatchLibraryModal({
                 </div>
                 <div className="flex-1">
                   <h4 className="text-xs font-bold text-[var(--color-text-header)] group-hover:text-[var(--color-action)] transition">
-                    {isRtl ? "تثبيت دائم في ويندوز" : "Install All to Windows"}
+                    {isRtl
+                      ? "تثبيت دائم في خطوط النظام"
+                      : "Install All to System Fonts"}
                   </h4>
                   <p className="text-[11px] text-[var(--color-text-muted)] mt-1 leading-relaxed">
                     {isRtl
-                      ? "نسخ وتثبيت دائم في مجلد خطوط ويندوز ليعمل مع كل البرامج حتى بعد إعادة التشغيل"
-                      : "Permanent installation into Windows fonts for availability even after reboot"}
+                      ? "تثبيت فائق السرعة متعدد الأنوية في C:\\Windows\\Fonts مع عداد تقدم حي ليعمل مع كل البرامج"
+                      : "Multi-core permanent installation into C:\\Windows\\Fonts with live progress"}
                   </p>
                 </div>
               </button>
             </div>
+
+            {activeBatchJob && (
+              <BatchJobProgressCard
+                job={activeBatchJob}
+                isRtl={isRtl}
+                cancelling={isCancellingJob}
+                onCancel={async () => {
+                  setIsCancellingJob(true);
+                  const upd = await cancelBatchJob(activeBatchJob.jobId);
+                  if (upd) setActiveBatchJob(upd);
+                }}
+                onDismiss={() => setActiveBatchJob(null)}
+              />
+            )}
 
             {/* Category Quick Activations */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">

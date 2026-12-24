@@ -101,6 +101,8 @@ pub fn handle_rebuild_cache(req: Request, cors_origin: Header, json_header: Head
 #[derive(Deserialize)]
 struct RestoreProfilePayload {
     profile: Option<String>,
+    #[serde(rename = "async", default)]
+    is_async: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,16 +116,270 @@ struct UndoBackupPayload {
     backup_id: String,
 }
 
-pub fn handle_restore_fonts_profile(mut req: Request, cors_origin: Header, json_header: Header) {
+fn spawn_restore_profile_job(
+    state: Arc<RwLock<AppState>>,
+    profile: String,
+) -> crate::engine::health::BatchJobProgress {
+    let low = profile.to_lowercase();
+    let clean_profile = if low.contains("user") {
+        "user_fonts_only".to_string()
+    } else if low.contains("essential") || low.contains("creative") {
+        "essential_creative".to_string()
+    } else {
+        "pure_windows".to_string()
+    };
+    let is_user_only = clean_profile == "user_fonts_only";
+    let owner_dir = {
+        let st = state.read().unwrap();
+        Some(st.data_dir.to_string_lossy().to_string())
+    };
+    let (job, cancel_flag) = crate::engine::health::create_batch_job_for_owner(
+        owner_dir,
+        if is_user_only {
+            "clean_user_fonts"
+        } else {
+            "restore_windows_fonts"
+        },
+        if is_user_only { "user" } else { "both" },
+        0,
+        if is_user_only {
+            "Preparing Windows User Fonts (AppData / HKCU) backup & cleanup..."
+        } else {
+            "Preparing Windows System & User Fonts restore & backup..."
+        },
+    );
+    let job_id = job.job_id.clone();
+
+    std::thread::spawn(move || {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let cancel_file = std::env::temp_dir().join(format!(
+            "fontivo_restore_cancel_{}_{}.flag",
+            std::process::id(),
+            ts
+        ));
+        crate::engine::health::attach_job_cancel_file(&job_id, cancel_file.clone());
+
+        if !is_user_only && !SystemHealthChecker::is_running_as_admin() {
+            crate::engine::health::update_batch_job(&job_id, |p| {
+                p.phase = "elevating".to_string();
+                p.message =
+                    "Requesting Windows Administrator permission (UAC) for system font restore..."
+                        .to_string();
+            });
+        }
+
+        let jid = job_id.clone();
+        let res = SystemHealthChecker::restore_windows_fonts_with_profile_elevated_progress(
+            &clean_profile,
+            &cancel_flag,
+            &cancel_file,
+            move |snap| {
+                crate::engine::health::update_batch_job(&jid, |p| {
+                    p.phase = snap.phase;
+                    p.total = snap.total;
+                    p.processed = snap.processed;
+                    p.succeeded = snap.succeeded;
+                    p.skipped = snap.skipped;
+                    p.failed = snap.failed;
+                    p.scheduled_reboot = snap.scheduled_reboot;
+                    p.percent = snap.percent;
+                    p.fonts_per_sec = snap.fonts_per_sec;
+                    p.eta_seconds = snap.eta_seconds;
+                    p.elapsed_seconds = snap.elapsed_seconds;
+                    p.current_font = snap.current_font;
+                    p.elevated = snap.elevated;
+                    p.backup_id = snap.backup_id;
+                    p.message = snap.message;
+                });
+            },
+        );
+        let _ = std::fs::remove_file(&cancel_file);
+
+        match res {
+            Ok(val) => {
+                {
+                    let mut st = state.write().unwrap();
+                    let _ = st.refresh_system_fonts();
+                }
+                let ok = val.get("success").and_then(|v| v.as_bool()).unwrap_or(true);
+                let removed = val
+                    .get("removedCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let reboot = val
+                    .get("scheduledRebootCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let skipped = val
+                    .get("skippedCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let elevated = val
+                    .get("elevated")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let msg = val
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Windows fonts operation completed.")
+                    .to_string();
+                let err = val
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let backup_id = val
+                    .get("backupId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = if ok {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.phase = if ok {
+                        "done".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.succeeded = removed;
+                    p.scheduled_reboot = reboot;
+                    p.skipped = skipped;
+                    p.percent = 100;
+                    p.eta_seconds = 0.0;
+                    p.elevated = elevated;
+                    p.backup_id = backup_id;
+                    p.message = msg;
+                    p.error = err;
+                });
+            }
+            Err(ElevatedError::Cancelled(msg)) => {
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = "cancelled".to_string();
+                    p.phase = "cancelled".to_string();
+                    p.cancelled = true;
+                    p.message = msg;
+                });
+            }
+            Err(ElevatedError::Failed(e)) => {
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = "failed".to_string();
+                    p.phase = "failed".to_string();
+                    p.error = Some(e.clone());
+                    p.message = e;
+                });
+            }
+        }
+    });
+
+    job
+}
+
+pub fn handle_restore_fonts_profile(
+    mut req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
     let body = read_body(&mut req);
     let payload: RestoreProfilePayload =
-        serde_json::from_str(&body).unwrap_or(RestoreProfilePayload { profile: None });
+        serde_json::from_str(&body).unwrap_or(RestoreProfilePayload {
+            profile: None,
+            is_async: false,
+        });
     let profile = payload
         .profile
         .unwrap_or_else(|| "pure_windows".to_string());
 
+    if payload.is_async {
+        let job = spawn_restore_profile_job(Arc::clone(state), profile);
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": job.job_id,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
+    }
+
     match SystemHealthChecker::restore_windows_fonts_with_profile_elevated(&profile) {
         Ok(result) => {
+            {
+                let mut st = state.write().unwrap();
+                let _ = st.refresh_system_fonts();
+            }
+            respond_json(req, 200, result, cors_origin, json_header);
+        }
+        Err(ElevatedError::Cancelled(msg)) => {
+            respond_json(
+                req,
+                200,
+                serde_json::json!({ "success": false, "cancelled": true, "error": msg }),
+                cors_origin,
+                json_header,
+            );
+        }
+        Err(ElevatedError::Failed(e)) => {
+            respond_json(
+                req,
+                500,
+                serde_json::json!({ "success": false, "error": e }),
+                cors_origin,
+                json_header,
+            );
+        }
+    }
+}
+
+/// POST /api/system/windows-fonts/clean-user: cleans ONLY Windows User Fonts
+/// (`%LOCALAPPDATA%\Microsoft\Windows\Fonts` + `HKCU\...\Fonts`) with automatic backup snapshot
+/// and ZERO UAC prompt required.
+pub fn handle_clean_user_fonts(
+    mut req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let body = read_body(&mut req);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_async = parsed
+        .get("async")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    if is_async {
+        let job = spawn_restore_profile_job(Arc::clone(state), "user_fonts_only".to_string());
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": job.job_id,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
+    }
+
+    match SystemHealthChecker::restore_windows_fonts_with_profile_elevated("user_fonts_only") {
+        Ok(result) => {
+            {
+                let mut st = state.write().unwrap();
+                let _ = st.refresh_system_fonts();
+            }
             respond_json(req, 200, result, cors_origin, json_header);
         }
         Err(ElevatedError::Cancelled(msg)) => {
@@ -1382,7 +1638,12 @@ pub fn handle_get_windows_fonts(req: Request, cors_origin: Header, json_header: 
 
 /// Safely remove a user font (strict path validation, unregisters from registry and deletes font file,
 /// with automatic on-demand UAC elevation for %WINDIR%\Fonts when not running as Administrator)
-pub fn handle_uninstall_windows_font(mut req: Request, cors_origin: Header, json_header: Header) {
+pub fn handle_uninstall_windows_font(
+    mut req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
     let body = read_body(&mut req);
     #[derive(Deserialize)]
     struct UninstallReq {
@@ -1410,6 +1671,10 @@ pub fn handle_uninstall_windows_font(mut req: Request, cors_origin: Header, json
                 path_str,
             ) {
                 Ok(val) => {
+                    {
+                        let mut st = state.write().unwrap();
+                        let _ = st.refresh_system_fonts();
+                    }
                     respond_json(req, 200, val, cors_origin, json_header);
                     return;
                 }

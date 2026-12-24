@@ -66,7 +66,15 @@ import {
   extractSupportedDesignFiles,
   inspectDroppedDesignFile,
 } from "./utils/designDrop";
-import { upsertLiveOperation } from "./utils/operationsBus";
+import {
+  upsertLiveOperation,
+  openOperationsCenter,
+} from "./utils/operationsBus";
+import {
+  fetchBatchJob,
+  isBatchJobActive,
+  syncBatchJobToOperationsBus,
+} from "./utils/batchJobs";
 import { SUPPORTED_LANGUAGES, translations } from "./i18n/locales";
 import {
   CheckCircle2,
@@ -483,8 +491,31 @@ export default function App({
         await fetchCustomBuckets();
         await fetchData(true);
       } else if (action === "install-all-lib") {
-        await fetch("/api/install-all-library", { method: "POST" });
+        const res = await fetch("/api/install-all-library", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ async: true, scope: "system" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.job?.jobId) {
+          syncBatchJobToOperationsBus(data.job, isRtl);
+          openOperationsCenter();
+          if (isBatchJobActive(data.job)) {
+            await new Promise<void>((resolve) => {
+              const iv = window.setInterval(async () => {
+                const upd = await fetchBatchJob(data.job.jobId);
+                if (!upd) return;
+                syncBatchJobToOperationsBus(upd, isRtl);
+                if (!isBatchJobActive(upd)) {
+                  window.clearInterval(iv);
+                  resolve();
+                }
+              }, 400);
+            });
+          }
+        }
         await fetchStats();
+        await fetchCustomBuckets();
         await fetchData(true);
       } else if (action === "activate-ids" || action === "deactivate-ids") {
         const sourceItems = isFamilyMode

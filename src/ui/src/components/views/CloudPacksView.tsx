@@ -32,6 +32,15 @@ import {
   formatCloudBytes,
   normalizeManifestPackages,
 } from "../../utils/cloudPackages";
+import {
+  BatchJobProgress,
+  isBatchJobActive,
+  fetchBatchJob,
+  fetchBatchJobs,
+  cancelBatchJob,
+  syncBatchJobToOperationsBus,
+} from "../../utils/batchJobs";
+import BatchJobProgressCard from "../common/BatchJobProgressCard";
 
 export interface PackDownloadState {
   jobId?: string;
@@ -162,6 +171,9 @@ export default function CloudPacksView({
   const [isUninstallingAll, setIsUninstallingAll] = useState<boolean>(false);
   const [confirmUninstallAll, setConfirmUninstallAll] =
     useState<boolean>(false);
+  const [activeBatchJob, setActiveBatchJob] =
+    useState<BatchJobProgress | null>(null);
+  const [isCancellingBatch, setIsCancellingBatch] = useState<boolean>(false);
   const [checkingUpdates, setCheckingUpdates] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<{
     type: "success" | "error" | "info";
@@ -606,8 +618,101 @@ export default function CloudPacksView({
     }
   };
 
+  const batchJobRunning = isBatchJobActive(activeBatchJob);
   const isBatchBusy =
-    isActivatingAll || isInstallingAll || isUninstallingAll;
+    isActivatingAll ||
+    isInstallingAll ||
+    isUninstallingAll ||
+    batchJobRunning;
+
+  // Auto-resume any running catalog batch job if user returns to CloudPacksView
+  useEffect(() => {
+    let mounted = true;
+    fetchBatchJobs().then((jobs) => {
+      if (!mounted) return;
+      const runningCatalog = jobs.find(
+        (j) =>
+          isBatchJobActive(j) &&
+          (j.kind === "install_all_system" ||
+            j.kind === "uninstall_all_catalog" ||
+            j.kind === "activate_all_ram"),
+      );
+      if (runningCatalog) {
+        setActiveBatchJob(runningCatalog);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Poll active batch job progress every 350ms until completed/cancelled/failed
+  useEffect(() => {
+    if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
+    const jobId = activeBatchJob.jobId;
+    let cancelled = false;
+
+    const timer = window.setInterval(async () => {
+      const updated = await fetchBatchJob(jobId);
+      if (cancelled || !updated) return;
+      setActiveBatchJob(updated);
+      syncBatchJobToOperationsBus(updated, isRtl);
+
+      if (!isBatchJobActive(updated)) {
+        window.clearInterval(timer);
+        setIsCancellingBatch(false);
+        setIsActivatingAll(false);
+        setIsInstallingAll(false);
+        setIsUninstallingAll(false);
+
+        if (updated.status === "completed") {
+          setBannerMsg({
+            type:
+              updated.failed > 0 && updated.succeeded === 0
+                ? "error"
+                : "success",
+            text: updated.message,
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        } else if (updated.status === "cancelled" || updated.cancelled) {
+          setBannerMsg({
+            type: "info",
+            text:
+              updated.message ||
+              (isRtl
+                ? "تم إلغاء العملية."
+                : "Batch operation was cancelled."),
+          });
+          onRefreshLibrary?.();
+          onRefreshStats?.();
+        } else {
+          setBannerMsg({
+            type: "error",
+            text:
+              updated.error ||
+              updated.message ||
+              (isRtl ? "تعذر إتمام العملية." : "Batch operation failed."),
+          });
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeBatchJob?.jobId, activeBatchJob?.status, isRtl]);
+
+  const handleCancelBatchJob = async () => {
+    if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
+    setIsCancellingBatch(true);
+    const updated = await cancelBatchJob(activeBatchJob.jobId);
+    if (updated) {
+      setActiveBatchJob(updated);
+      syncBatchJobToOperationsBus(updated, isRtl);
+    }
+  };
 
   const handleActivateAllPacks = async () => {
     if (isBatchBusy) return;
@@ -617,29 +722,32 @@ export default function CloudPacksView({
     try {
       const res = await safeFetchJson<any>("/api/catalog/activate-all", {
         method: "POST",
-        timeoutMs: 60000,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ async: true }),
+        timeoutMs: 15000,
       });
-      if (res && res.success) {
-        const activated = Number(res.activatedCount ?? 0);
-        const total = Number(res.totalPackFonts ?? 0);
-        if (total === 0) {
+      if (res && res.success && res.job) {
+        const job: BatchJobProgress = res.job;
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (!isBatchJobActive(job)) {
+          setIsActivatingAll(false);
           setBannerMsg({
-            type: "info",
-            text: isRtl
-              ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم فعّلها بضغطة واحدة."
-              : "No downloaded pack fonts found yet. Download packs first, then activate them in 1 click.",
+            type: job.total === 0 ? "info" : "success",
+            text:
+              job.total === 0
+                ? isRtl
+                  ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم فعّلها بضغطة واحدة."
+                  : "No downloaded pack fonts found yet. Download packs first, then activate them in 1 click."
+                : job.message,
           });
-        } else {
-          setBannerMsg({
-            type: "success",
-            text: isRtl
-              ? `تم تفعيل ${activated.toLocaleString()} خطاً جديداً بالرام (إجمالي خطوط الحزم النشطة: ${total.toLocaleString()} خط).`
-              : `Activated ${activated.toLocaleString()} new fonts in RAM (${total.toLocaleString()} total pack fonts active).`,
-          });
-          onRefreshLibrary?.();
-          onRefreshStats?.();
+          if (job.total > 0) {
+            onRefreshLibrary?.();
+            onRefreshStats?.();
+          }
         }
       } else {
+        setIsActivatingAll(false);
         setBannerMsg({
           type: "error",
           text: isRtl
@@ -648,6 +756,7 @@ export default function CloudPacksView({
         });
       }
     } catch (e: any) {
+      setIsActivatingAll(false);
       setBannerMsg({
         type: "error",
         text:
@@ -656,8 +765,6 @@ export default function CloudPacksView({
             ? "تعذر تفعيل حزم الخطوط بالرام."
             : "Failed to activate cloud pack fonts in RAM."),
       });
-    } finally {
-      setIsActivatingAll(false);
     }
   };
 
@@ -669,48 +776,49 @@ export default function CloudPacksView({
     try {
       const res = await safeFetchJson<any>("/api/catalog/install-all", {
         method: "POST",
-        timeoutMs: 180000,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ async: true, scope: "system" }),
+        timeoutMs: 15000,
       });
-      if (res && res.success) {
-        const installed = Number(res.installedCount ?? 0);
-        const total = Number(res.totalPackFonts ?? 0);
-        const failed = Number(res.failedCount ?? 0);
-        if (total === 0) {
+      if (res && res.success && res.job) {
+        const job: BatchJobProgress = res.job;
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (!isBatchJobActive(job)) {
+          setIsInstallingAll(false);
           setBannerMsg({
-            type: "info",
-            text: isRtl
-              ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم ثبّتها على الجهاز بضغطة واحدة."
-              : "No downloaded pack fonts found yet. Download packs first, then install them permanently.",
+            type: job.total === 0 ? "info" : "success",
+            text:
+              job.total === 0
+                ? isRtl
+                  ? "لا توجد حزم منزلة بعد. قم بتنزيل الحزم أولاً ثم ثبّتها على خطوط النظام بضغطة واحدة."
+                  : "No downloaded pack fonts found yet. Download packs first, then install them permanently."
+                : job.message,
           });
-        } else {
-          setBannerMsg({
-            type: failed > 0 && installed === 0 ? "error" : "success",
-            text: isRtl
-              ? `تم تثبيت ${installed.toLocaleString()} من أصل ${total.toLocaleString()} خطاً من الحزم السحابية بشكل دائم على الجهاز.${failed > 0 ? ` (تعذر تثبيت ${failed.toLocaleString()} خط)` : ""}`
-              : `Permanently installed ${installed.toLocaleString()} of ${total.toLocaleString()} Cloud Pack fonts on the system.${failed > 0 ? ` (${failed.toLocaleString()} failed)` : ""}`,
-          });
-          onRefreshLibrary?.();
-          onRefreshStats?.();
+          if (job.total > 0) {
+            onRefreshLibrary?.();
+            onRefreshStats?.();
+          }
         }
       } else {
+        setIsInstallingAll(false);
         setBannerMsg({
           type: "error",
           text: isRtl
-            ? "تعذر تثبيت حزم الخطوط بشكل دائم."
-            : "Failed to permanently install cloud pack fonts.",
+            ? "تعذر بدء تثبيت حزم الخطوط بشكل دائم."
+            : "Failed to start permanent system font installation.",
         });
       }
     } catch (e: any) {
+      setIsInstallingAll(false);
       setBannerMsg({
         type: "error",
         text:
           e?.message ||
           (isRtl
-            ? "تعذر تثبيت حزم الخطوط بشكل دائم."
-            : "Failed to permanently install cloud pack fonts."),
+            ? "تعذر بدء تثبيت حزم الخطوط بشكل دائم."
+            : "Failed to start permanent system font installation."),
       });
-    } finally {
-      setIsInstallingAll(false);
     }
   };
 
@@ -722,58 +830,47 @@ export default function CloudPacksView({
     try {
       const res = await safeFetchJson<any>("/api/catalog/uninstall-all", {
         method: "POST",
-        timeoutMs: 180000,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ async: true }),
+        timeoutMs: 15000,
       });
-      if (res && res.success) {
-        const uninstalled = Number(res.uninstalledCount ?? 0);
-        const notInstalled = Number(res.notInstalledCount ?? 0);
-        const total = Number(res.totalPackFonts ?? 0);
-        const failed = Number(res.failedCount ?? 0);
-        if (total === 0) {
+      if (res && res.success && res.job) {
+        const job: BatchJobProgress = res.job;
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (!isBatchJobActive(job)) {
+          setIsUninstallingAll(false);
           setBannerMsg({
-            type: "info",
-            text: isRtl
-              ? "لا توجد خطوط حزم سحابية منزلة في المكتبة لإلغاء تثبيتها."
-              : "No downloaded Cloud Pack fonts found in the library to uninstall.",
-          });
-        } else if (uninstalled === 0 && failed === 0) {
-          setBannerMsg({
-            type: "info",
-            text: isRtl
-              ? `لم يتم العثور على خطوط مثبتة بشكل دائم من الحزم السحابية في Windows Fonts (تم فحص ${notInstalled.toLocaleString()} خط).`
-              : `No permanently installed Cloud Pack fonts were found in system fonts (checked ${notInstalled.toLocaleString()} fonts).`,
-          });
-          onRefreshLibrary?.();
-          onRefreshStats?.();
-        } else {
-          setBannerMsg({
-            type: failed > 0 && uninstalled === 0 ? "error" : "success",
-            text: isRtl
-              ? `تم إلغاء تثبيت ${uninstalled.toLocaleString()} خطاً من الحزم السحابية من الجهاز (Windows Fonts) مع الإبقاء على نسخ الحزم داخل مكتبة Fontivo.${failed > 0 ? ` (تعذر إزالة ${failed.toLocaleString()} خط)` : ""}`
-              : `Uninstalled ${uninstalled.toLocaleString()} Cloud Pack fonts from system fonts while keeping downloaded packs intact in Fontivo.${failed > 0 ? ` (${failed.toLocaleString()} failed)` : ""}`,
+            type: job.total === 0 ? "info" : "success",
+            text:
+              job.total === 0
+                ? isRtl
+                  ? "لا توجد خطوط حزم سحابية منزلة في المكتبة لإلغاء تثبيتها."
+                  : "No downloaded Cloud Pack fonts found in the library to uninstall."
+                : job.message,
           });
           onRefreshLibrary?.();
           onRefreshStats?.();
         }
       } else {
+        setIsUninstallingAll(false);
         setBannerMsg({
           type: "error",
           text: isRtl
-            ? "تعذر إلغاء تثبيت خطوط الحزم السحابية من الجهاز."
-            : "Failed to uninstall Cloud Pack fonts from the system.",
+            ? "تعذر بدء إلغاء تثبيت خطوط الحزم السحابية."
+            : "Failed to start Cloud Pack uninstallation.",
         });
       }
     } catch (e: any) {
+      setIsUninstallingAll(false);
       setBannerMsg({
         type: "error",
         text:
           e?.message ||
           (isRtl
-            ? "تعذر إلغاء تثبيت خطوط الحزم السحابية من الجهاز."
-            : "Failed to uninstall Cloud Pack fonts from the system."),
+            ? "تعذر بدء إلغاء تثبيت خطوط الحزم السحابية."
+            : "Failed to start Cloud Pack uninstallation."),
       });
-    } finally {
-      setIsUninstallingAll(false);
     }
   };
 
@@ -993,8 +1090,8 @@ export default function CloudPacksView({
                 </div>
                 <div className="text-[11px] text-[var(--color-text-muted)]">
                   {isRtl
-                    ? "تحكّم كامل في تفعيل خطوط الحزم بالرام أو تثبيتها وإزالتها بشكل دائم من خطوط النظام (Windows Fonts)."
-                    : "Activate all Cloud Pack fonts in RAM, install them permanently in System Fonts, or uninstall them cleanly."}
+                    ? "تثبيت فائق السرعة متعدد الأنوية داخل خطوط النظام الأساسية (C:\\Windows\\Fonts) أو التفعيل بالرام أو الإزالة النظيفة من النظام والمستخدم مع عداد تقدم حي."
+                    : "Multi-core permanent install into C:\\Windows\\Fonts (System), RAM activation, or clean uninstall from both System & User Fonts with live progress."}
                 </div>
               </div>
             </div>
@@ -1095,8 +1192,8 @@ export default function CloudPacksView({
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <span>
                   {isRtl
-                    ? "سيتم إزالة جميع خطوط الحزم السحابية من خطوط الجهاز (Windows Fonts) فقط، بدون المساس بخطوط النظام الأساسية وبدون حذف ملفات الحزم من مكتبة Fontivo."
-                    : "This will uninstall all Cloud Catalog fonts from System Fonts (Windows Fonts) only. Protected OS fonts and your downloaded pack files in Fontivo remain untouched."}
+                    ? "سيتم إزالة جميع خطوط الحزم السحابية من خطوط النظام (C:\\Windows\\Fonts) وخطوط المستخدم (AppData) معاً، بدون المساس بخطوط الويندوز الأساسية وبدون حذف ملفات الحزم داخل مكتبة Fontivo."
+                    : "This will uninstall all Cloud Catalog fonts from both System Fonts (C:\\Windows\\Fonts) and User Fonts (AppData). Protected OS fonts and downloaded pack files in Fontivo remain untouched."}
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1119,6 +1216,17 @@ export default function CloudPacksView({
             </div>
           )}
         </div>
+
+        {/* Live Multi-Core Batch Job Progress Strip (Install / Uninstall / Activate) */}
+        {activeBatchJob && (
+          <BatchJobProgressCard
+            job={activeBatchJob}
+            isRtl={isRtl}
+            onCancel={handleCancelBatchJob}
+            onDismiss={() => setActiveBatchJob(null)}
+            cancelling={isCancellingBatch}
+          />
+        )}
 
         {/* Live Aggregate Download Strip (Visible during active / queued / batch runs) */}
         {queueTelemetry && (

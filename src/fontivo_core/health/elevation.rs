@@ -172,14 +172,149 @@ pub fn run_elevated_worker(worker_args: &[&str]) -> Result<serde_json::Value, El
     }
 }
 
+/// Launches an elevated Fontivo worker via UAC (`ShellExecuteExW` / `runas`) while streaming
+/// real-time `BatchJobProgress` snapshots via `--progress-file` and supporting cancellation via
+/// `--cancel-file`.
+pub fn run_elevated_worker_with_progress<F>(
+    worker_args: &[&str],
+    cancel_flag: &std::sync::atomic::AtomicBool,
+    cancel_file: &std::path::Path,
+    mut on_progress: F,
+) -> Result<serde_json::Value, ElevatedError>
+where
+    F: FnMut(super::batch_engine::BatchJobProgress),
+{
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use windows::Win32::UI::Shell::{
+            ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        let current_exe = env::current_exe()
+            .map_err(|e| ElevatedError::Failed(format!("Failed to locate executable: {}", e)))?;
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id();
+        let result_file = env::temp_dir().join(format!("fontivo_uac_res_{}_{}.json", pid, ts));
+        let progress_file = env::temp_dir().join(format!("fontivo_uac_prog_{}_{}.json", pid, ts));
+
+        let mut full_args: Vec<String> = worker_args.iter().map(|s| s.to_string()).collect();
+        full_args.push("--progress-file".to_string());
+        full_args.push(progress_file.to_string_lossy().to_string());
+        full_args.push("--cancel-file".to_string());
+        full_args.push(cancel_file.to_string_lossy().to_string());
+        full_args.push("--result-file".to_string());
+        full_args.push(result_file.to_string_lossy().to_string());
+
+        let params_str = full_args
+            .iter()
+            .map(|a| quote_windows_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file_w: Vec<u16> = format!("{}\0", current_exe.to_string_lossy())
+            .encode_utf16()
+            .collect();
+        let params_w: Vec<u16> = format!("{}\0", params_str).encode_utf16().collect();
+
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+
+        let exec_res = unsafe { ShellExecuteExW(&mut sei) };
+        if let Err(e) = exec_res {
+            let _ = fs::remove_file(&progress_file);
+            let _ = fs::remove_file(&result_file);
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                return Err(ElevatedError::Cancelled(
+                    "UAC elevation was cancelled by the user".to_string(),
+                ));
+            }
+            return Err(ElevatedError::Failed(format!(
+                "Failed to invoke UAC elevation: {}",
+                e
+            )));
+        }
+
+        let mut exit_code: u32 = 1;
+        if !sei.hProcess.is_invalid() {
+            loop {
+                if cancel_flag.load(Ordering::Relaxed) && !cancel_file.exists() {
+                    let _ = fs::write(cancel_file, b"cancel");
+                }
+                let wait = unsafe { WaitForSingleObject(sei.hProcess, 150) };
+                if let Some(snap) = super::batch_engine::read_progress_file(&progress_file) {
+                    on_progress(snap);
+                }
+                if wait != WAIT_TIMEOUT {
+                    break;
+                }
+            }
+            unsafe {
+                let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+                let _ = CloseHandle(sei.hProcess);
+            }
+        }
+
+        if let Some(snap) = super::batch_engine::read_progress_file(&progress_file) {
+            on_progress(snap);
+        }
+        let _ = fs::remove_file(&progress_file);
+        let _ = fs::remove_file(cancel_file);
+
+        if result_file.exists() {
+            let content = fs::read_to_string(&result_file).unwrap_or_default();
+            let _ = fs::remove_file(&result_file);
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                return Ok(val);
+            }
+        }
+
+        if exit_code == 1223 {
+            return Err(ElevatedError::Cancelled(
+                "UAC elevation was cancelled by the user".to_string(),
+            ));
+        }
+
+        Err(ElevatedError::Failed(format!(
+            "Elevated helper exited with code {}",
+            exit_code
+        )))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (worker_args, cancel_flag, cancel_file, &mut on_progress);
+        Err(ElevatedError::Failed(
+            "UAC elevation is only supported on Windows".to_string(),
+        ))
+    }
+}
+
 /// Runs restore_windows_fonts_with_profile, automatically triggering on-demand UAC elevation
 /// when not running as Administrator so system fonts in C:\Windows\Fonts can be cleaned seamlessly.
+/// Note: `"user_fonts_only"` operates strictly on HKCU / AppData User Fonts and never requires UAC.
 pub fn restore_windows_fonts_with_profile_elevated(
     profile: &str,
 ) -> Result<serde_json::Value, ElevatedError> {
-    let clean_profile = if profile.to_lowercase().contains("essential")
-        || profile.to_lowercase().contains("creative")
-    {
+    let low = profile.to_lowercase();
+    let clean_profile = if low.contains("user") {
+        "user_fonts_only"
+    } else if low.contains("essential") || low.contains("creative") {
         "essential_creative"
     } else {
         "pure_windows"
@@ -187,7 +322,7 @@ pub fn restore_windows_fonts_with_profile_elevated(
 
     #[cfg(windows)]
     {
-        if !is_running_as_admin() {
+        if clean_profile != "user_fonts_only" && !is_running_as_admin() {
             let mut val = run_elevated_worker(&["--elevated-restore", clean_profile])?;
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("elevated".to_string(), serde_json::json!(true));
@@ -197,6 +332,59 @@ pub fn restore_windows_fonts_with_profile_elevated(
     }
 
     match super::backup::restore_windows_fonts_with_profile(clean_profile) {
+        Ok(res) => {
+            let mut val = serde_json::to_value(res)
+                .unwrap_or_else(|_| serde_json::json!({ "success": true }));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("elevated".to_string(), serde_json::json!(false));
+            }
+            Ok(val)
+        }
+        Err(e) => Err(ElevatedError::Failed(e)),
+    }
+}
+
+/// Elevated restore runner with live progress streaming and cancellation support.
+pub fn restore_windows_fonts_with_profile_elevated_progress<F>(
+    profile: &str,
+    cancel_flag: &std::sync::atomic::AtomicBool,
+    cancel_file: &std::path::Path,
+    mut on_progress: F,
+) -> Result<serde_json::Value, ElevatedError>
+where
+    F: FnMut(super::batch_engine::BatchJobProgress),
+{
+    let low = profile.to_lowercase();
+    let clean_profile = if low.contains("user") {
+        "user_fonts_only"
+    } else if low.contains("essential") || low.contains("creative") {
+        "essential_creative"
+    } else {
+        "pure_windows"
+    };
+
+    #[cfg(windows)]
+    {
+        if clean_profile != "user_fonts_only" && !is_running_as_admin() {
+            let mut val = run_elevated_worker_with_progress(
+                &["--elevated-restore", clean_profile],
+                cancel_flag,
+                cancel_file,
+                on_progress,
+            )?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("elevated".to_string(), serde_json::json!(true));
+            }
+            return Ok(val);
+        }
+    }
+
+    match super::backup::restore_windows_fonts_with_profile_progress(
+        clean_profile,
+        Some(cancel_flag),
+        Some(cancel_file),
+        &mut on_progress,
+    ) {
         Ok(res) => {
             let mut val = serde_json::to_value(res)
                 .unwrap_or_else(|_| serde_json::json!({ "success": true }));

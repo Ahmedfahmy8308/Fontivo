@@ -21,7 +21,15 @@ import {
   Shield,
 } from "lucide-react";
 import { safeFetch, safeFetchJson } from "../../utils/safeFetch";
-import { upsertLiveOperation } from "../../utils/operationsBus";
+import {
+  BatchJobProgress,
+  isBatchJobActive,
+  fetchBatchJob,
+  fetchBatchJobs,
+  cancelBatchJob,
+  syncBatchJobToOperationsBus,
+} from "../../utils/batchJobs";
+import BatchJobProgressCard from "../common/BatchJobProgressCard";
 
 const CORE_WINDOWS_FONT_FAMILIES = new Set([
   "segoe ui",
@@ -256,6 +264,11 @@ export default function WindowsFontsView({
   );
   const [fontSize, setFontSize] = useState(24);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [activeBatchJob, setActiveBatchJob] =
+    useState<BatchJobProgress | null>(null);
+  const [isCancellingJob, setIsCancellingJob] = useState(false);
+  const [confirmCleanUser, setConfirmCleanUser] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [uninstallingId, setUninstallingId] = useState<any>(null);
   const [feedback, setFeedback] = useState<any>(null);
   const [showRestoreModal, setShowRestoreModal] = useState(false);
@@ -277,9 +290,10 @@ export default function WindowsFontsView({
 
   const fetchInstalledFonts = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await safeFetchJson<any>("/api/system/windows-fonts", {
-        timeoutMs: 7000,
+        timeoutMs: 45000,
       });
       if (Array.isArray(data)) {
         const enriched = data.map((f: any) => {
@@ -288,8 +302,16 @@ export default function WindowsFontsView({
             f.isSystemCore || CORE_WINDOWS_FONT_FAMILIES.has(famLower),
           );
           const isCreative = !isCore && isCreativeFont(f);
+          const hiveUpper = String(f.hive || "HKLM").toUpperCase();
+          const isUserHive =
+            hiveUpper === "HKCU" ||
+            String(f.path || "")
+              .toLowerCase()
+              .includes("\\microsoft\\windows\\fonts\\");
           return {
             ...f,
+            hive: isUserHive ? "HKCU" : "HKLM",
+            isUserHive,
             isSystemCore: isCore,
             isCreative,
             isUninstallable: !isCore,
@@ -301,32 +323,19 @@ export default function WindowsFontsView({
         return;
       }
 
-      // Fallback
-      const fallbackData = await safeFetchJson<any>("/api/fonts?limit=250", {
-        timeoutMs: 6000,
-      });
-      if (fallbackData) {
-        const list = Array.isArray(fallbackData)
-          ? fallbackData
-          : fallbackData.fonts || [];
-        const mapped = list.map((f: any) => {
-          const famLower = (f.family || f.name || "").toLowerCase().trim();
-          const isCore = Boolean(
-            f.isSystemCore || CORE_WINDOWS_FONT_FAMILIES.has(famLower),
-          );
-          const isCreative = !isCore && isCreativeFont(f);
-          return {
-            ...f,
-            isSystemCore: isCore,
-            isCreative,
-            isUninstallable: !isCore,
-            format: f.format || (f.path?.endsWith(".otf") ? "OTF" : "TTF"),
-          };
-        });
-        setFonts(mapped);
-      }
-    } catch (e) {
+      setLoadError(
+        isRtl
+          ? "تعذر قراءة قائمة خطوط ويندوز حالياً. اضغط تحديث للمحاولة مرة أخرى."
+          : "Unable to enumerate Windows fonts right now. Click Refresh to try again.",
+      );
+    } catch (e: any) {
       console.error(e);
+      setLoadError(
+        e?.message ||
+          (isRtl
+            ? "حدث خطأ أثناء قراءة خطوط النظام والمستخدم."
+            : "Error reading Windows System & User fonts."),
+      );
     } finally {
       setLoading(false);
     }
@@ -365,104 +374,143 @@ export default function WindowsFontsView({
     fetchAdminStatus();
     fetchInstalledFonts();
     fetchBackups();
+
+    let mounted = true;
+    fetchBatchJobs().then((jobs) => {
+      if (!mounted) return;
+      const runningWinJob = jobs.find(
+        (j) =>
+          isBatchJobActive(j) &&
+          (j.kind === "restore_windows_fonts" || j.kind === "clean_user_fonts"),
+      );
+      if (runningWinJob) {
+        setActiveBatchJob(runningWinJob);
+        setIsRestoring(true);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const handleRestoreWithProfile = async (
-    profile: "pure_windows" | "essential_creative",
-  ) => {
-    setIsRestoring(true);
-    setFeedback(null);
-    setShowRestoreModal(false);
+  useEffect(() => {
+    if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
+    const jobId = activeBatchJob.jobId;
+    let cancelled = false;
 
-    const opId = `win-restore-${Date.now()}`;
-    upsertLiveOperation({
-      id: opId,
-      title: `Restoring Windows Fonts (${profile})`,
-      titleAr: `استعادة وتنظيف خطوط نظام ويندوز (${profile === "pure_windows" ? "ضبط المصنع" : "خطوط التصميم الأساسية"})`,
-      category: "windows-restore",
-      status: "running",
-      progressPercent: 40,
-      stepLabel: "Backing up third-party fonts & cleaning registry...",
-      stepLabelAr: "جاري حفظ نسخة احتياطية وتنظيف مجلد خطوط النظام...",
-    });
+    const timer = window.setInterval(async () => {
+      const updated = await fetchBatchJob(jobId);
+      if (cancelled || !updated) return;
+      setActiveBatchJob(updated);
+      syncBatchJobToOperationsBus(updated, isRtl);
 
-    try {
-      const res = await safeFetch("/api/system/windows-fonts/restore-profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile }),
-        timeoutMs: 600000,
-      });
+      if (!isBatchJobActive(updated)) {
+        window.clearInterval(timer);
+        setIsRestoring(false);
+        setIsCancellingJob(false);
 
-      const data = res ? await res.json().catch(() => ({})) : {};
-      if (typeof data.isAdmin === "boolean") {
-        setIsAdmin(data.isAdmin);
-      }
-
-      if (data.cancelled) {
-        upsertLiveOperation({
-          id: opId,
-          status: "completed",
-          progressPercent: 100,
-          stepLabel: "UAC cancelled by user",
-          stepLabelAr: "تم إلغاء طلب صلاحيات المسؤول (UAC)",
-        });
-        setFeedback({
-          type: "warning",
-          text: isRtl
-            ? "تم إلغاء طلب صلاحيات المسؤول (UAC) من قِبل المستخدم. لم يتم إجراء أي تعديل على خطوط النظام."
-            : "Administrator elevation (UAC) was cancelled. No system font changes were made.",
-        });
-        return;
-      }
-
-      if (res && res.ok && data.success !== false) {
-        upsertLiveOperation({
-          id: opId,
-          status: "completed",
-          progressPercent: 100,
-          stepLabel: "Windows font restoration completed!",
-          stepLabelAr: "اكتملت عملية استعادة وتنظيف خطوط ويندوز بنجاح!",
-        });
-        const elevatedSuffix = data.elevated
-          ? isRtl
-            ? " (تمت الترقية المؤقتة عبر UAC بنجاح)"
-            : " (completed via on-demand UAC elevation)"
-          : "";
-        const feedbackType =
-          (data.removedCount ?? 0) === 0 &&
-          (data.scheduledRebootCount ?? 0) === 0 &&
-          ((data.skippedCount ?? 0) > 0 || (data.alreadyScheduledCount ?? 0) > 0)
-            ? "warning"
-            : "success";
-        setFeedback({
-          type: feedbackType,
-          text:
-            (data.message ||
+        if (updated.status === "cancelled" || updated.cancelled) {
+          setFeedback({
+            type: "warning",
+            text:
+              updated.message ||
               (isRtl
-                ? "تم تنفيذ استعادة الخطوط بنجاح."
-                : "Fonts restoration completed successfully.")) +
-            elevatedSuffix,
-        });
+                ? "تم إلغاء العملية."
+                : "Operation was cancelled."),
+          });
+        } else if (updated.status === "failed") {
+          setFeedback({
+            type: "error",
+            text:
+              updated.error ||
+              updated.message ||
+              (isRtl
+                ? "فشل تنفيذ عملية التنظيف."
+                : "Failed to execute cleanup."),
+          });
+        } else {
+          const elevatedSuffix = updated.elevated
+            ? isRtl
+              ? " (تمت الترقية المؤقتة عبر UAC بنجاح)"
+              : " (completed via on-demand UAC elevation)"
+            : "";
+          setFeedback({
+            type:
+              updated.succeeded === 0 &&
+              updated.scheduledReboot === 0 &&
+              updated.skipped > 0
+                ? "warning"
+                : "success",
+            text: updated.message + elevatedSuffix,
+          });
+        }
+
         fetchInstalledFonts();
         fetchBackups();
         fetchAdminStatus();
         if (onRefreshStats) onRefreshStats();
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeBatchJob?.jobId, activeBatchJob?.status, isRtl]);
+
+  const handleCancelActiveJob = async () => {
+    if (!activeBatchJob || !isBatchJobActive(activeBatchJob)) return;
+    setIsCancellingJob(true);
+    const updated = await cancelBatchJob(activeBatchJob.jobId);
+    if (updated) {
+      setActiveBatchJob(updated);
+      syncBatchJobToOperationsBus(updated, isRtl);
+    }
+  };
+
+  const handleRestoreWithProfile = async (
+    profile: "pure_windows" | "essential_creative" | "user_fonts_only",
+  ) => {
+    if (isRestoring) return;
+    setIsRestoring(true);
+    setFeedback(null);
+    setShowRestoreModal(false);
+    setConfirmCleanUser(false);
+
+    try {
+      const endpoint =
+        profile === "user_fonts_only"
+          ? "/api/system/windows-fonts/clean-user"
+          : "/api/system/windows-fonts/restore-profile";
+      const res = await safeFetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile, async: true }),
+        timeoutMs: 20000,
+      });
+
+      const data = res ? await res.json().catch(() => ({})) : {};
+      if (res && res.ok && data.success !== false && data.job) {
+        const job: BatchJobProgress = data.job;
+        setActiveBatchJob(job);
+        syncBatchJobToOperationsBus(job, isRtl);
+        if (!isBatchJobActive(job)) {
+          setIsRestoring(false);
+          setFeedback({ type: "success", text: job.message });
+          fetchInstalledFonts();
+          fetchBackups();
+          if (onRefreshStats) onRefreshStats();
+        }
       } else {
         throw new Error(
           data.error ||
             (isRtl
-              ? "فشل تنفيذ استعادة الخطوط"
-              : "Failed to execute restoration"),
+              ? "فشل بدء عملية الاستعادة والتنظيف"
+              : "Failed to start restoration & cleanup"),
         );
       }
     } catch (e: any) {
-      upsertLiveOperation({
-        id: opId,
-        status: "failed",
-        progressPercent: 0,
-        error: e?.message || "Restore failed",
-      });
+      setIsRestoring(false);
       setFeedback({
         type: "error",
         text:
@@ -471,8 +519,6 @@ export default function WindowsFontsView({
             ? "فشل تنفيذ استعادة الخطوط"
             : "Failed to execute restoration"),
       });
-    } finally {
-      setIsRestoring(false);
     }
   };
 
@@ -676,6 +722,7 @@ export default function WindowsFontsView({
     if (categoryFilter === "core") return f.isSystemCore;
     if (categoryFilter === "creative") return f.isCreative;
     if (categoryFilter === "user") return !f.isSystemCore && !f.isCreative;
+    if (categoryFilter === "user-hive") return Boolean(f.isUserHive);
     return true;
   });
 
@@ -684,6 +731,8 @@ export default function WindowsFontsView({
   const userCount = fonts.filter(
     (f) => !f.isSystemCore && !f.isCreative,
   ).length;
+  const userHiveCount = fonts.filter((f) => Boolean(f.isUserHive)).length;
+  const systemHiveCount = fonts.length - userHiveCount;
 
   const totalFonts = filteredFonts.length;
   const totalPages = Math.max(1, Math.ceil(totalFonts / PAGE_SIZE));
@@ -758,12 +807,46 @@ export default function WindowsFontsView({
             </div>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
               {isRtl
-                ? "فحص وتمييز خطوط النظام الأصلية، حزمة خطوط التصميم الأساسية، وإدارة استعادة ضبط المصنع مع نسخ احتياطي آمن."
-                : "Inspect and manage all fonts installed in Windows. Choose to restore factory defaults or keep essential design fonts."}
+                ? `يقرأ كافة الخطوط المثبتة من خطوط النظام (${systemHiveCount.toLocaleString()} في C:\\Windows\\Fonts) وخطوط المستخدم (${userHiveCount.toLocaleString()} في AppData) مع التنظيف والنسخ الاحتياطي الآمن.`
+                : `Reads all installed fonts from System (${systemHiveCount.toLocaleString()} in C:\\Windows\\Fonts) and User (${userHiveCount.toLocaleString()} in AppData) with safe backup & cleanup.`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={fetchInstalledFonts}
+              disabled={loading || isRestoring}
+              className="h-9 px-3 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              title={isRtl ? "تحديث قائمة الخطوط" : "Refresh installed fonts"}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${loading ? "animate-spin text-[var(--color-action)]" : ""}`}
+              />
+              <span>{isRtl ? "تحديث" : "Refresh"}</span>
+            </button>
+
+            {/* Clean User Fonts Button (No UAC Needed) */}
+            <button
+              type="button"
+              data-testid="win-clean-user-fonts-btn"
+              onClick={() => setConfirmCleanUser((prev) => !prev)}
+              disabled={isRestoring}
+              className="h-9 px-3 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/35 text-xs font-bold text-rose-300 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              title={
+                isRtl
+                  ? "تنظيف خطوط المستخدم (AppData / HKCU) فقط مع حفظ نسخة احتياطية وبدون الحاجة لصلاحيات مسؤول"
+                  : "Clean User Fonts (AppData / HKCU) only with automatic backup and zero UAC needed"
+              }
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isRtl
+                  ? `تنظيف خطوط المستخدم (${userHiveCount})`
+                  : `Clean User Fonts (${userHiveCount})`}
+              </span>
+            </button>
+
             {/* Backups Button */}
             {backups.length > 0 && (
               <button
@@ -811,6 +894,68 @@ export default function WindowsFontsView({
             </button>
           </div>
         </div>
+
+        {/* Inline Confirm Strip for Clean User Fonts */}
+        {confirmCleanUser && !isRestoring && (
+          <div
+            data-testid="win-clean-user-fonts-confirm"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35"
+          >
+            <div className="flex items-start gap-2 text-xs text-rose-200 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>
+                {isRtl
+                  ? `سيتم تنظيف خطوط المستخدم المثبتة في AppData / HKCU (${userHiveCount.toLocaleString()} خط) وحفظ نسخة احتياطية كاملة منها بدون المساس بخطوط C:\\Windows\\Fonts وبدون طلب صلاحيات مسؤول.`
+                  : `This cleans only per-user fonts in AppData / HKCU (${userHiveCount.toLocaleString()} fonts) with a full backup snapshot, leaving C:\\Windows\\Fonts untouched and requiring no UAC.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmCleanUser(false)}
+                className="h-8 px-3 rounded-lg bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-header)] transition cursor-pointer"
+              >
+                {isRtl ? "إلغاء" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                data-testid="win-clean-user-fonts-confirm-btn"
+                onClick={() => handleRestoreWithProfile("user_fonts_only")}
+                className="h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+              >
+                {isRtl ? "تأكيد تنظيف خطوط المستخدم" : "Confirm Clean User Fonts"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Live Progress Card for Restore / Clean User Fonts */}
+        {activeBatchJob && (
+          <BatchJobProgressCard
+            job={activeBatchJob}
+            isRtl={isRtl}
+            onCancel={handleCancelActiveJob}
+            onDismiss={() => setActiveBatchJob(null)}
+            cancelling={isCancellingJob}
+          />
+        )}
+
+        {/* Load Error Banner */}
+        {loadError && (
+          <div className="p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-300 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchInstalledFonts}
+              className="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+            >
+              {isRtl ? "إعادة المحاولة" : "Retry"}
+            </button>
+          </div>
+        )}
 
         {/* Feedback Banner */}
         {feedback && (
@@ -903,7 +1048,18 @@ export default function WindowsFontsView({
                   : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
               }`}
             >
-              {isRtl ? "خطوط خارجية أخرى" : "Other User Fonts"} ({userCount})
+              {isRtl ? "خطوط خارجية أخرى" : "Other External"} ({userCount})
+            </button>
+            <button
+              onClick={() => setCategoryFilter("user-hive")}
+              className={`h-8 px-3 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                categoryFilter === "user-hive"
+                  ? "bg-[var(--color-action)] text-white shadow-2xs"
+                  : "text-[var(--color-text-muted)] hover:text-[var(--color-text-header)]"
+              }`}
+            >
+              {isRtl ? "مجلد المستخدم (AppData)" : "User Dir (AppData)"} (
+              {userHiveCount})
             </button>
           </div>
 
@@ -999,6 +1155,22 @@ export default function WindowsFontsView({
 
                         <span className="text-[10px] font-mono text-[var(--color-text-dim)] whitespace-nowrap shrink-0">
                           {font.format || "TTF"}
+                        </span>
+
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
+                            font.isUserHive
+                              ? "bg-sky-500/10 text-sky-300 border-sky-500/25"
+                              : "bg-purple-500/10 text-purple-300 border-purple-500/25"
+                          }`}
+                        >
+                          {font.isUserHive
+                            ? isRtl
+                              ? "مستخدم · AppData"
+                              : "User · HKCU"
+                            : isRtl
+                              ? "نظام · Windows"
+                              : "System · HKLM"}
                         </span>
 
                         {font.pendingRebootDelete && (
@@ -1184,8 +1356,45 @@ export default function WindowsFontsView({
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-5">
                 {/* Profile Options Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Option 1: Pure Windows Defaults */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* Option 1: Clean User Fonts Only (Fast, Zero UAC) */}
+                  <div className="p-4 sm:p-5 rounded-2xl bg-sky-500/5 border border-sky-500/35 hover:border-sky-400 transition space-y-3 flex flex-col justify-between min-w-0">
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Trash2 className="w-5 h-5 text-sky-400 shrink-0" />
+                          <h4 className="text-xs font-bold text-[var(--color-text-header)] truncate">
+                            {isRtl
+                              ? "تنظيف خطوط المستخدم فقط"
+                              : "Clean User Fonts Only"}
+                          </h4>
+                        </div>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 whitespace-nowrap shrink-0">
+                          {isRtl ? "بدون UAC" : "No UAC"}
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
+                        {isRtl
+                          ? "ينقل ويزيل الخطوط المثبتة في مجلد المستخدم (AppData / HKCU) فقط مع نسخة احتياطية، دون المساس بمجلد C:\\Windows\\Fonts."
+                          : "Backs up and cleans per-user fonts in AppData / HKCU only without touching C:\\Windows\\Fonts or prompting UAC."}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreWithProfile("user_fonts_only")}
+                      disabled={isRestoring}
+                      className="w-full min-h-9 py-2 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500 text-sky-200 hover:text-white border border-sky-500/35 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isRtl ? "تنظيف خطوط المستخدم" : "Clean User Fonts"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Option 2: Pure Windows Defaults */}
                   <div className="p-4 sm:p-5 rounded-2xl bg-[var(--color-control)]/40 border border-[var(--color-border)] hover:border-[#B7A1D9]/60 transition space-y-3 flex flex-col justify-between min-w-0">
                     <div className="space-y-2 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">

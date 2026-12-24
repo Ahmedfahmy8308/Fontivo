@@ -134,24 +134,107 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Helper to extract `--result-file <path>` for elevated UAC workers
-    let result_file_path = args
-        .iter()
-        .position(|a| a == "--result-file")
-        .and_then(|idx| args.get(idx + 1))
-        .cloned();
+    // Helpers to extract internal elevated UAC worker flags
+    let extract_flag_value = |flag: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|idx| args.get(idx + 1))
+            .cloned()
+    };
+    let result_file_path = extract_flag_value("--result-file");
+    let progress_file_path = extract_flag_value("--progress-file");
+    let cancel_file_path = extract_flag_value("--cancel-file");
 
-    // On-Demand UAC Elevated Worker: Restore Windows Fonts Profile
+    // On-Demand UAC Elevated Worker: Turbo Multi-Threaded Batch Install (System Windows Fonts)
+    if args.len() >= 3 && args[1] == "--elevated-batch-install" {
+        let spec_path = Path::new(&args[2]);
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let cancel_p = cancel_file_path.as_deref().map(Path::new);
+        let payload = match std::fs::read_to_string(spec_path).ok().and_then(|s| {
+            serde_json::from_str::<Fontivo::engine::health::BatchInstallSpec>(&s).ok()
+        }) {
+            Some(spec) => {
+                let res = Fontivo::engine::health::run_turbo_install_worker(
+                    &spec,
+                    &cancel_flag,
+                    cancel_p,
+                    |prog| {
+                        if let Some(ref pf) = progress_file_path {
+                            Fontivo::engine::health::write_progress_file(Path::new(pf), prog);
+                        }
+                    },
+                );
+                serde_json::to_value(&res)
+                    .unwrap_or_else(|_| serde_json::json!({ "success": true }))
+            }
+            None => serde_json::json!({
+                "success": false,
+                "error": "Failed to read or parse batch install spec file"
+            }),
+        };
+        if let Some(ref rf) = result_file_path {
+            let _ = std::fs::write(rf, payload.to_string());
+        } else {
+            println!("{}", payload);
+        }
+        return Ok(());
+    }
+
+    // On-Demand UAC Elevated Worker: Turbo Multi-Threaded Batch Uninstall (System + User Fonts)
+    if args.len() >= 3 && args[1] == "--elevated-batch-uninstall" {
+        let spec_path = Path::new(&args[2]);
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let cancel_p = cancel_file_path.as_deref().map(Path::new);
+        let payload = match std::fs::read_to_string(spec_path).ok().and_then(|s| {
+            serde_json::from_str::<Fontivo::engine::health::BatchUninstallSpec>(&s).ok()
+        }) {
+            Some(spec) => {
+                let res = Fontivo::engine::health::run_turbo_uninstall_worker(
+                    &spec,
+                    &cancel_flag,
+                    cancel_p,
+                    |prog| {
+                        if let Some(ref pf) = progress_file_path {
+                            Fontivo::engine::health::write_progress_file(Path::new(pf), prog);
+                        }
+                    },
+                );
+                serde_json::to_value(&res)
+                    .unwrap_or_else(|_| serde_json::json!({ "success": true }))
+            }
+            None => serde_json::json!({
+                "success": false,
+                "error": "Failed to read or parse batch uninstall spec file"
+            }),
+        };
+        if let Some(ref rf) = result_file_path {
+            let _ = std::fs::write(rf, payload.to_string());
+        } else {
+            println!("{}", payload);
+        }
+        return Ok(());
+    }
+
+    // On-Demand UAC Elevated Worker: Restore Windows Fonts Profile (with live progress)
     if args.len() >= 3 && args[1] == "--elevated-restore" {
         let profile = &args[2];
-        let payload =
-            match Fontivo::engine::health::SystemHealthChecker::restore_windows_fonts_with_profile(
-                profile,
-            ) {
-                Ok(res) => serde_json::to_value(&res)
-                    .unwrap_or_else(|_| serde_json::json!({ "success": true })),
-                Err(e) => serde_json::json!({ "success": false, "error": e }),
-            };
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let cancel_p = cancel_file_path.as_deref().map(Path::new);
+        let mut on_prog = |prog: Fontivo::engine::health::BatchJobProgress| {
+            if let Some(ref pf) = progress_file_path {
+                Fontivo::engine::health::write_progress_file(Path::new(pf), &prog);
+            }
+        };
+        let payload = match Fontivo::engine::health::restore_windows_fonts_with_profile_progress(
+            profile,
+            Some(&cancel_flag),
+            cancel_p,
+            &mut on_prog,
+        ) {
+            Ok(res) => serde_json::to_value(&res)
+                .unwrap_or_else(|_| serde_json::json!({ "success": true })),
+            Err(e) => serde_json::json!({ "success": false, "error": e }),
+        };
         if let Some(ref rf) = result_file_path {
             let _ = std::fs::write(rf, payload.to_string());
         } else {

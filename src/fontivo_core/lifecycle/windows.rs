@@ -10,9 +10,7 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ,
 };
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, HWND_BROADCAST, WM_FONTCHANGE};
 
 use std::fs;
 use std::io::Read;
@@ -397,16 +395,6 @@ impl FontLifecycleBackend for WindowsBackend {
                     unsafe {
                         let _ =
                             PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
-                        let mut result: usize = 0;
-                        let _ = SendMessageTimeoutW(
-                            HWND_BROADCAST,
-                            WM_FONTCHANGE,
-                            WPARAM(0),
-                            LPARAM(0),
-                            SMTO_ABORTIFHUNG,
-                            500,
-                            Some(&mut result),
-                        );
                     }
                     std::thread::sleep(std::time::Duration::from_millis(120));
                     if !BROADCAST_PENDING.load(Ordering::SeqCst) {

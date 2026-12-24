@@ -410,36 +410,86 @@ pub fn handle_activate_all_library(
 }
 
 pub fn handle_install_all_library(
-    req: Request,
+    mut req: Request,
     state: &Arc<RwLock<AppState>>,
     cors_origin: Header,
     json_header: Header,
 ) {
-    let mut st = state.write().unwrap();
-    let to_install: Vec<(usize, String, String)> = st
-        .fonts
-        .iter()
-        .filter(|f| f.source != "system" && Path::new(&f.path).exists())
-        .map(|f| {
-            let name = f.display_name.as_deref().unwrap_or(&f.name).to_string();
-            (f.id, f.path.clone(), name)
-        })
-        .collect();
+    let body = read_body(&mut req);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_async = parsed
+        .get("async")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let scope = parsed
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("system")
+        .to_string();
+
+    let targets: Vec<crate::engine::health::BatchFontTarget> = {
+        let st = state.read().unwrap();
+        st.fonts
+            .iter()
+            .filter(|f| {
+                crate::server::state::resolve_font_source(f) != "system"
+                    && Path::new(&f.path).is_file()
+            })
+            .map(|f| crate::engine::health::BatchFontTarget {
+                id: f.id,
+                path: f.path.clone(),
+                display_name: f.display_name.as_deref().unwrap_or(&f.name).to_string(),
+                raw_name: f.name.clone(),
+            })
+            .collect()
+    };
+
+    if is_async {
+        let job = spawn_turbo_install_job(Arc::clone(state), targets, scope);
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": job.job_id,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
+    }
+
+    // Synchronous fallback for legacy callers
+    let (activator, sync_targets) = {
+        let st = state.read().unwrap();
+        (Arc::clone(&st.activator), targets)
+    };
     let mut count = 0;
     let mut newly_active = std::collections::HashSet::new();
-    for (id, path, name) in to_install {
-        if st.activator.install_permanent(&path, &name).is_ok() {
-            st.active_font_ids.insert(id);
-            newly_active.insert(id);
+    for t in sync_targets {
+        if activator
+            .install_permanent(&t.path, &t.display_name)
+            .is_ok()
+        {
+            newly_active.insert(t.id);
             count += 1;
         }
     }
-    for f in &mut st.fonts {
-        if newly_active.contains(&f.id) {
-            f.is_active = true;
+    if !newly_active.is_empty() {
+        let mut st = state.write().unwrap();
+        for &id in &newly_active {
+            st.active_font_ids.insert(id);
         }
+        for f in &mut st.fonts {
+            if newly_active.contains(&f.id) {
+                f.is_active = true;
+            }
+        }
+        st.save_active_fonts();
+        let _ = st.refresh_system_fonts();
     }
-    st.save_active_fonts();
     respond_json(
         req,
         200,
@@ -2218,6 +2268,532 @@ pub fn handle_catalog_download_all(
     respond_json(req, 200, res_obj, cors_origin, json_header);
 }
 
+/// Helper spawning a Turbo Multi-Threaded Permanent Install background job
+/// (installs into C:\Windows\Fonts + HKLM via on-demand UAC when `scope == "system"`,
+/// or directly into AppData User Fonts + HKCU when `scope == "user"`).
+fn spawn_turbo_install_job(
+    state: Arc<RwLock<AppState>>,
+    targets: Vec<crate::engine::health::BatchFontTarget>,
+    scope: String,
+) -> crate::engine::health::BatchJobProgress {
+    let clean_scope = if scope.eq_ignore_ascii_case("user") {
+        "user".to_string()
+    } else {
+        "system".to_string()
+    };
+    let owner_dir = {
+        let st = state.read().unwrap();
+        Some(st.data_dir.to_string_lossy().to_string())
+    };
+    let total = targets.len();
+    let (job, cancel_flag) = crate::engine::health::create_batch_job_for_owner(
+        owner_dir,
+        "install_all_system",
+        &clean_scope,
+        total,
+        if total == 0 {
+            "No downloaded fonts found to install."
+        } else if clean_scope == "system" {
+            "Preparing permanent system installation into C:\\Windows\\Fonts..."
+        } else {
+            "Preparing permanent installation into User Fonts..."
+        },
+    );
+    let job_id = job.job_id.clone();
+
+    if total == 0 {
+        crate::engine::health::update_batch_job(&job_id, |p| {
+            p.status = "completed".to_string();
+            p.phase = "done".to_string();
+            p.percent = 100;
+            p.message = "No downloaded pack fonts found to install.".to_string();
+        });
+        return crate::engine::health::get_batch_job(&job_id).unwrap_or(job);
+    }
+
+    std::thread::spawn(move || {
+        let spec = crate::engine::health::BatchInstallSpec {
+            targets,
+            scope: clean_scope.clone(),
+        };
+
+        let needs_uac = {
+            #[cfg(windows)]
+            {
+                clean_scope == "system"
+                    && !crate::engine::health::SystemHealthChecker::is_running_as_admin()
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+
+        let result_payload: Result<crate::engine::health::BatchResultPayload, String> = if needs_uac
+        {
+            crate::engine::health::update_batch_job(&job_id, |p| {
+                p.phase = "elevating".to_string();
+                p.message =
+                    "Requesting Windows Administrator permission (UAC) to install into C:\\Windows\\Fonts..."
+                        .to_string();
+            });
+
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let pid = std::process::id();
+            let spec_file =
+                std::env::temp_dir().join(format!("fontivo_install_spec_{}_{}.json", pid, ts));
+            let cancel_file =
+                std::env::temp_dir().join(format!("fontivo_install_cancel_{}_{}.flag", pid, ts));
+            crate::engine::health::attach_job_cancel_file(&job_id, cancel_file.clone());
+
+            let write_res = serde_json::to_string(&spec)
+                .map_err(|e| e.to_string())
+                .and_then(|json| std::fs::write(&spec_file, json).map_err(|e| e.to_string()));
+
+            let res = match write_res {
+                Err(e) => Err(format!("Failed to write batch install spec: {}", e)),
+                Ok(()) => {
+                    let spec_str = spec_file.to_string_lossy().to_string();
+                    let jid = job_id.clone();
+                    let uac_res =
+                        crate::engine::health::SystemHealthChecker::run_elevated_worker_with_progress(
+                            &["--elevated-batch-install", &spec_str],
+                            &cancel_flag,
+                            &cancel_file,
+                            move |snap| {
+                                crate::engine::health::update_batch_job(&jid, |p| {
+                                    p.phase = snap.phase;
+                                    p.total = snap.total;
+                                    p.processed = snap.processed;
+                                    p.succeeded = snap.succeeded;
+                                    p.skipped = snap.skipped;
+                                    p.failed = snap.failed;
+                                    p.percent = snap.percent;
+                                    p.fonts_per_sec = snap.fonts_per_sec;
+                                    p.eta_seconds = snap.eta_seconds;
+                                    p.elapsed_seconds = snap.elapsed_seconds;
+                                    p.current_font = snap.current_font;
+                                    p.elevated = true;
+                                    p.message = snap.message;
+                                });
+                            },
+                        );
+                    let _ = std::fs::remove_file(&spec_file);
+                    let _ = std::fs::remove_file(&cancel_file);
+
+                    match uac_res {
+                        Ok(val) => {
+                            serde_json::from_value::<crate::engine::health::BatchResultPayload>(val)
+                                .map_err(|e| format!("Invalid elevated batch result: {}", e))
+                        }
+                        Err(crate::engine::health::ElevatedError::Cancelled(msg)) => {
+                            crate::engine::health::update_batch_job(&job_id, |p| {
+                                p.status = "cancelled".to_string();
+                                p.phase = "cancelled".to_string();
+                                p.cancelled = true;
+                                p.message = msg.clone();
+                            });
+                            return;
+                        }
+                        Err(crate::engine::health::ElevatedError::Failed(e)) => Err(e),
+                    }
+                }
+            };
+            res
+        } else {
+            let jid = job_id.clone();
+            let payload = crate::engine::health::run_turbo_install_worker(
+                &spec,
+                &cancel_flag,
+                None,
+                move |snap| {
+                    crate::engine::health::update_batch_job(&jid, |p| {
+                        p.phase = snap.phase.clone();
+                        p.total = snap.total;
+                        p.processed = snap.processed;
+                        p.succeeded = snap.succeeded;
+                        p.skipped = snap.skipped;
+                        p.failed = snap.failed;
+                        p.percent = snap.percent;
+                        p.fonts_per_sec = snap.fonts_per_sec;
+                        p.eta_seconds = snap.eta_seconds;
+                        p.elapsed_seconds = snap.elapsed_seconds;
+                        p.current_font = snap.current_font.clone();
+                        p.elevated = snap.elevated;
+                        p.message = snap.message.clone();
+                    });
+                },
+            );
+            Ok(payload)
+        };
+
+        match result_payload {
+            Ok(res) => {
+                // Refresh AppState's System + User fonts view so UI reflects newly installed fonts
+                if res.succeeded > 0 {
+                    crate::engine::health::update_batch_job(&job_id, |p| {
+                        p.phase = "syncing".to_string();
+                        p.percent = 99;
+                        p.message = "Synchronizing Fontivo system fonts library...".to_string();
+                    });
+                    let mut st = state.write().unwrap();
+                    let _ = st.refresh_system_fonts();
+                }
+
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = if res.cancelled {
+                        "cancelled".to_string()
+                    } else if res.success {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.phase = if res.cancelled {
+                        "cancelled".to_string()
+                    } else if res.success {
+                        "done".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.total = res.total;
+                    p.processed = res.processed;
+                    p.succeeded = res.succeeded;
+                    p.skipped = res.skipped;
+                    p.failed = res.failed;
+                    p.scheduled_reboot = res.scheduled_reboot;
+                    p.percent = if res.cancelled { p.percent } else { 100 };
+                    p.eta_seconds = 0.0;
+                    p.elapsed_seconds = res.elapsed_seconds;
+                    p.elevated = res.elevated;
+                    p.cancelled = res.cancelled;
+                    p.message = res.message;
+                    p.error = res.error;
+                });
+            }
+            Err(err_msg) => {
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = "failed".to_string();
+                    p.phase = "failed".to_string();
+                    p.error = Some(err_msg.clone());
+                    p.message = err_msg;
+                });
+            }
+        }
+    });
+
+    job
+}
+
+/// Helper spawning a Turbo Multi-Threaded Catalog Uninstaller background job
+/// (removes catalog fonts from BOTH C:\Windows\Fonts [HKLM] and AppData User Fonts [HKCU]).
+fn spawn_turbo_uninstall_job(
+    state: Arc<RwLock<AppState>>,
+    targets: Vec<crate::engine::health::BatchFontTarget>,
+) -> crate::engine::health::BatchJobProgress {
+    let owner_dir = {
+        let st = state.read().unwrap();
+        Some(st.data_dir.to_string_lossy().to_string())
+    };
+    let total = targets.len();
+    let (job, cancel_flag) = crate::engine::health::create_batch_job_for_owner(
+        owner_dir,
+        "uninstall_all_catalog",
+        "both",
+        total,
+        if total == 0 {
+            "No downloaded Cloud Pack fonts found to uninstall."
+        } else {
+            "Scanning Windows System & User Fonts for installed catalog fonts..."
+        },
+    );
+    let job_id = job.job_id.clone();
+
+    if total == 0 {
+        crate::engine::health::update_batch_job(&job_id, |p| {
+            p.status = "completed".to_string();
+            p.phase = "done".to_string();
+            p.percent = 100;
+            p.message = "No downloaded Cloud Pack fonts found to uninstall.".to_string();
+        });
+        return crate::engine::health::get_batch_job(&job_id).unwrap_or(job);
+    }
+
+    std::thread::spawn(move || {
+        let spec = crate::engine::health::BatchUninstallSpec {
+            targets: targets.clone(),
+            include_system: true,
+            include_user: true,
+        };
+
+        let needs_uac = crate::engine::health::batch_uninstall_needs_elevation(&spec);
+
+        let result_payload: Result<crate::engine::health::BatchResultPayload, String> = if needs_uac
+        {
+            crate::engine::health::update_batch_job(&job_id, |p| {
+                p.phase = "elevating".to_string();
+                p.message =
+                    "Requesting Windows Administrator permission (UAC) to remove catalog fonts from C:\\Windows\\Fonts..."
+                        .to_string();
+            });
+
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let pid = std::process::id();
+            let spec_file =
+                std::env::temp_dir().join(format!("fontivo_uninstall_spec_{}_{}.json", pid, ts));
+            let cancel_file =
+                std::env::temp_dir().join(format!("fontivo_uninstall_cancel_{}_{}.flag", pid, ts));
+            crate::engine::health::attach_job_cancel_file(&job_id, cancel_file.clone());
+
+            let write_res = serde_json::to_string(&spec)
+                .map_err(|e| e.to_string())
+                .and_then(|json| std::fs::write(&spec_file, json).map_err(|e| e.to_string()));
+
+            match write_res {
+                Err(e) => Err(format!("Failed to write batch uninstall spec: {}", e)),
+                Ok(()) => {
+                    let spec_str = spec_file.to_string_lossy().to_string();
+                    let jid = job_id.clone();
+                    let uac_res =
+                        crate::engine::health::SystemHealthChecker::run_elevated_worker_with_progress(
+                            &["--elevated-batch-uninstall", &spec_str],
+                            &cancel_flag,
+                            &cancel_file,
+                            move |snap| {
+                                crate::engine::health::update_batch_job(&jid, |p| {
+                                    p.phase = snap.phase;
+                                    p.total = snap.total;
+                                    p.processed = snap.processed;
+                                    p.succeeded = snap.succeeded;
+                                    p.skipped = snap.skipped;
+                                    p.failed = snap.failed;
+                                    p.scheduled_reboot = snap.scheduled_reboot;
+                                    p.percent = snap.percent;
+                                    p.fonts_per_sec = snap.fonts_per_sec;
+                                    p.eta_seconds = snap.eta_seconds;
+                                    p.elapsed_seconds = snap.elapsed_seconds;
+                                    p.current_font = snap.current_font;
+                                    p.elevated = true;
+                                    p.message = snap.message;
+                                });
+                            },
+                        );
+                    let _ = std::fs::remove_file(&spec_file);
+                    let _ = std::fs::remove_file(&cancel_file);
+
+                    match uac_res {
+                        Ok(val) => serde_json::from_value::<
+                            crate::engine::health::BatchResultPayload,
+                        >(val)
+                        .map_err(|e| format!("Invalid elevated batch uninstall result: {}", e)),
+                        Err(crate::engine::health::ElevatedError::Cancelled(msg)) => {
+                            crate::engine::health::update_batch_job(&job_id, |p| {
+                                p.status = "cancelled".to_string();
+                                p.phase = "cancelled".to_string();
+                                p.cancelled = true;
+                                p.message = msg.clone();
+                            });
+                            return;
+                        }
+                        Err(crate::engine::health::ElevatedError::Failed(e)) => Err(e),
+                    }
+                }
+            }
+        } else {
+            let jid = job_id.clone();
+            let payload = crate::engine::health::run_turbo_uninstall_worker(
+                &spec,
+                &cancel_flag,
+                None,
+                move |snap| {
+                    crate::engine::health::update_batch_job(&jid, |p| {
+                        p.phase = snap.phase.clone();
+                        p.total = snap.total;
+                        p.processed = snap.processed;
+                        p.succeeded = snap.succeeded;
+                        p.skipped = snap.skipped;
+                        p.failed = snap.failed;
+                        p.scheduled_reboot = snap.scheduled_reboot;
+                        p.percent = snap.percent;
+                        p.fonts_per_sec = snap.fonts_per_sec;
+                        p.eta_seconds = snap.eta_seconds;
+                        p.elapsed_seconds = snap.elapsed_seconds;
+                        p.current_font = snap.current_font.clone();
+                        p.elevated = snap.elevated;
+                        p.message = snap.message.clone();
+                    });
+                },
+            );
+            Ok(payload)
+        };
+
+        match result_payload {
+            Ok(res) => {
+                // Also deactivate any transiently active RAM fonts for these catalog items & refresh system fonts
+                let activator = {
+                    let st = state.read().unwrap();
+                    Arc::clone(&st.activator)
+                };
+                for t in &targets {
+                    let _ = activator.deactivate_ram(&t.path);
+                }
+
+                let removed_id_set: std::collections::HashSet<usize> =
+                    targets.iter().map(|t| t.id).collect();
+                {
+                    crate::engine::health::update_batch_job(&job_id, |p| {
+                        p.phase = "syncing".to_string();
+                        p.percent = 99;
+                        p.message = "Synchronizing Fontivo system fonts library...".to_string();
+                    });
+                    let mut st = state.write().unwrap();
+                    for &id in &removed_id_set {
+                        st.active_font_ids.remove(&id);
+                    }
+                    for f in &mut st.fonts {
+                        if removed_id_set.contains(&f.id) {
+                            f.is_active = false;
+                        }
+                    }
+                    st.save_active_fonts();
+                    let _ = st.refresh_system_fonts();
+                }
+
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = if res.cancelled {
+                        "cancelled".to_string()
+                    } else if res.success {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.phase = if res.cancelled {
+                        "cancelled".to_string()
+                    } else if res.success {
+                        "done".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    p.total = res.total;
+                    p.processed = res.processed;
+                    p.succeeded = res.succeeded;
+                    p.skipped = res.skipped;
+                    p.failed = res.failed;
+                    p.scheduled_reboot = res.scheduled_reboot;
+                    p.percent = if res.cancelled { p.percent } else { 100 };
+                    p.eta_seconds = 0.0;
+                    p.elapsed_seconds = res.elapsed_seconds;
+                    p.elevated = res.elevated;
+                    p.cancelled = res.cancelled;
+                    p.message = res.message;
+                    p.error = res.error;
+                });
+            }
+            Err(err_msg) => {
+                crate::engine::health::update_batch_job(&job_id, |p| {
+                    p.status = "failed".to_string();
+                    p.phase = "failed".to_string();
+                    p.error = Some(err_msg.clone());
+                    p.message = err_msg;
+                });
+            }
+        }
+    });
+
+    job
+}
+
+/// GET /api/batch-jobs: lists all active and recent batch font jobs for this AppState.
+pub fn handle_batch_jobs_list(
+    req: Request,
+    state: &Arc<RwLock<AppState>>,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    let owner_key = {
+        let st = state.read().unwrap();
+        st.data_dir.to_string_lossy().to_string()
+    };
+    let jobs = crate::engine::health::list_batch_jobs_for_owner(&owner_key);
+    respond_json(
+        req,
+        200,
+        serde_json::json!({
+            "success": true,
+            "jobs": jobs
+        }),
+        cors_origin,
+        json_header,
+    );
+}
+
+/// GET /api/batch-jobs/<id>: returns live progress for a specific batch job.
+pub fn handle_batch_job_status(
+    req: Request,
+    job_id: &str,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    match crate::engine::health::get_batch_job(job_id) {
+        Some(job) => respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        ),
+        None => respond_json(
+            req,
+            404,
+            serde_json::json!({
+                "success": false,
+                "error": "Batch job not found"
+            }),
+            cors_origin,
+            json_header,
+        ),
+    }
+}
+
+/// POST /api/batch-jobs/<id>/cancel: requests clean cancellation of a running batch job.
+pub fn handle_batch_job_cancel(
+    req: Request,
+    job_id: &str,
+    cors_origin: Header,
+    json_header: Header,
+) {
+    match crate::engine::health::cancel_batch_job(job_id) {
+        Some(job) => respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        ),
+        None => respond_json(
+            req,
+            404,
+            serde_json::json!({
+                "success": false,
+                "error": "Batch job not found"
+            }),
+            cors_origin,
+            json_header,
+        ),
+    }
+}
+
 /// Helper returning all local Cloud Pack font targets: (id, path, display_name, raw_name, is_active).
 fn collect_cloud_pack_font_targets(
     st: &AppState,
@@ -2246,12 +2822,20 @@ fn collect_cloud_pack_font_targets(
 }
 
 /// POST /api/catalog/activate-all: activates all downloaded Cloud Pack fonts in RAM in one batch.
+/// Supports `{ "async": true }` for non-blocking background execution with live progress & cancel.
 pub fn handle_catalog_activate_all(
-    req: Request,
+    mut req: Request,
     state: &Arc<RwLock<AppState>>,
     cors_origin: Header,
     json_header: Header,
 ) {
+    let body = read_body(&mut req);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_async = parsed
+        .get("async")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     let (activator, targets) = {
         let st = state.read().unwrap();
         (
@@ -2259,6 +2843,149 @@ pub fn handle_catalog_activate_all(
             collect_cloud_pack_font_targets(&st, true),
         )
     };
+
+    if is_async {
+        let owner_dir = {
+            let st = state.read().unwrap();
+            Some(st.data_dir.to_string_lossy().to_string())
+        };
+        let total_pack_fonts = targets.len();
+        let (job, cancel_flag) = crate::engine::health::create_batch_job_for_owner(
+            owner_dir,
+            "activate_all_ram",
+            "ram",
+            total_pack_fonts,
+            if total_pack_fonts == 0 {
+                "No downloaded Cloud Pack fonts found to activate."
+            } else {
+                "Activating downloaded Cloud Pack fonts in RAM..."
+            },
+        );
+        let job_id = job.job_id.clone();
+
+        if total_pack_fonts == 0 {
+            crate::engine::health::update_batch_job(&job_id, |p| {
+                p.status = "completed".to_string();
+                p.phase = "done".to_string();
+                p.percent = 100;
+            });
+        } else {
+            let state_bg = Arc::clone(state);
+            let jid = job_id.clone();
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering;
+                let started = std::time::Instant::now();
+                let mut activated = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                let mut newly_active_ids = std::collections::HashSet::new();
+                let mut was_cancelled = false;
+                let mut last_tick = std::time::Instant::now();
+
+                for (idx, (id, path, _display, raw_name, is_active)) in
+                    targets.into_iter().enumerate()
+                {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        was_cancelled = true;
+                        break;
+                    }
+                    if is_active {
+                        skipped += 1;
+                    } else if activator.activate_ram(&path).is_ok() {
+                        newly_active_ids.insert(id);
+                        activated += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    let done = idx + 1;
+                    if (done & 31) == 0
+                        || last_tick.elapsed().as_millis() >= 120
+                        || done == total_pack_fonts
+                    {
+                        last_tick = std::time::Instant::now();
+                        let elapsed = started.elapsed().as_secs_f64();
+                        let speed = if elapsed > 0.05 {
+                            (done as f64 / elapsed * 10.0).round() / 10.0
+                        } else {
+                            0.0
+                        };
+                        let eta = if speed > 0.1 && total_pack_fonts > done {
+                            (((total_pack_fonts - done) as f64 / speed) * 10.0).round() / 10.0
+                        } else {
+                            0.0
+                        };
+                        let pct = ((done as f64 / total_pack_fonts as f64) * 100.0).round() as u8;
+                        crate::engine::health::update_batch_job(&jid, |p| {
+                            p.phase = "processing".to_string();
+                            p.processed = done;
+                            p.succeeded = activated;
+                            p.skipped = skipped;
+                            p.failed = failed;
+                            p.percent = pct.min(99);
+                            p.fonts_per_sec = speed;
+                            p.eta_seconds = eta;
+                            p.elapsed_seconds = (elapsed * 100.0).round() / 100.0;
+                            p.current_font = raw_name;
+                            p.message = format!(
+                                "Activated {}/{} Cloud Pack fonts in RAM...",
+                                activated, total_pack_fonts
+                            );
+                        });
+                    }
+                }
+
+                if !newly_active_ids.is_empty() {
+                    let mut st = state_bg.write().unwrap();
+                    for &id in &newly_active_ids {
+                        st.active_font_ids.insert(id);
+                    }
+                    for f in &mut st.fonts {
+                        if newly_active_ids.contains(&f.id) {
+                            f.is_active = true;
+                        }
+                    }
+                    st.save_active_fonts();
+                }
+
+                let elapsed_final = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+                crate::engine::health::update_batch_job(&jid, |p| {
+                    p.status = if was_cancelled {
+                        "cancelled".to_string()
+                    } else {
+                        "completed".to_string()
+                    };
+                    p.phase = if was_cancelled {
+                        "cancelled".to_string()
+                    } else {
+                        "done".to_string()
+                    };
+                    p.percent = if was_cancelled { p.percent } else { 100 };
+                    p.eta_seconds = 0.0;
+                    p.elapsed_seconds = elapsed_final;
+                    p.cancelled = was_cancelled;
+                    p.message = format!(
+                        "Activated {} new Cloud Pack fonts in RAM ({} already active, {} failed) in {:.1}s",
+                        activated, skipped, failed, elapsed_final
+                    );
+                });
+            });
+        }
+
+        let snapshot = crate::engine::health::get_batch_job(&job_id).unwrap_or(job);
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": snapshot.job_id,
+                "job": snapshot
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
+    }
 
     let total_pack_fonts = targets.len();
     let mut already_active_count = 0usize;
@@ -2303,56 +3030,86 @@ pub fn handle_catalog_activate_all(
     );
 }
 
-/// POST /api/catalog/install-all: permanently installs all downloaded Cloud Pack fonts on the system.
+/// POST /api/catalog/install-all: permanently installs all downloaded Cloud Pack fonts into
+/// System Windows Fonts (`C:\Windows\Fonts` + `HKLM`) by default using the multi-threaded Turbo Engine.
 pub fn handle_catalog_install_all(
-    req: Request,
+    mut req: Request,
     state: &Arc<RwLock<AppState>>,
     cors_origin: Header,
     json_header: Header,
 ) {
-    let (activator, targets) = {
+    let body = read_body(&mut req);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_async = parsed
+        .get("async")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let scope = parsed
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("system")
+        .to_string();
+
+    let raw_targets = {
         let st = state.read().unwrap();
-        (
-            Arc::clone(&st.activator),
-            collect_cloud_pack_font_targets(&st, true),
-        )
+        collect_cloud_pack_font_targets(&st, true)
     };
+    let batch_targets: Vec<crate::engine::health::BatchFontTarget> = raw_targets
+        .iter()
+        .map(
+            |(id, path, display, raw, _)| crate::engine::health::BatchFontTarget {
+                id: *id,
+                path: path.clone(),
+                display_name: display.clone(),
+                raw_name: raw.clone(),
+            },
+        )
+        .collect();
 
-    let total_pack_fonts = targets.len();
-    let mut installed_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut newly_active_ids = std::collections::HashSet::new();
-
-    for (id, path, display_name, _raw_name, _is_active) in targets {
-        if activator.install_permanent(&path, &display_name).is_ok() {
-            newly_active_ids.insert(id);
-            installed_count += 1;
-        } else {
-            failed_count += 1;
-        }
+    if is_async {
+        let job = spawn_turbo_install_job(Arc::clone(state), batch_targets, scope);
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": job.job_id,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
     }
 
-    if !newly_active_ids.is_empty() {
+    // Synchronous fallback (used by automated tests / legacy callers)
+    let total_pack_fonts = batch_targets.len();
+    let spec = crate::engine::health::BatchInstallSpec {
+        targets: batch_targets,
+        scope: if crate::engine::health::SystemHealthChecker::is_running_as_admin() {
+            scope
+        } else {
+            "user".to_string()
+        },
+    };
+    let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+    let res = crate::engine::health::run_turbo_install_worker(&spec, &cancel_flag, None, |_| {});
+    if res.succeeded > 0 {
         let mut st = state.write().unwrap();
-        for &id in &newly_active_ids {
-            st.active_font_ids.insert(id);
-        }
-        for f in &mut st.fonts {
-            if newly_active_ids.contains(&f.id) {
-                f.is_active = true;
-            }
-        }
-        st.save_active_fonts();
+        let _ = st.refresh_system_fonts();
     }
 
     respond_json(
         req,
         200,
         serde_json::json!({
-            "success": true,
-            "installedCount": installed_count,
-            "failedCount": failed_count,
-            "totalPackFonts": total_pack_fonts
+            "success": res.success,
+            "installedCount": res.succeeded,
+            "skippedCount": res.skipped,
+            "failedCount": res.failed,
+            "totalPackFonts": total_pack_fonts,
+            "message": res.message
         }),
         cors_origin,
         json_header,
@@ -2360,72 +3117,73 @@ pub fn handle_catalog_install_all(
 }
 
 /// POST /api/catalog/uninstall-all: permanently uninstalls all Cloud Pack catalog fonts
-/// from the OS (Windows Fonts / Registry / user fonts folder) without touching system fonts
-/// or deleting the downloaded pack archives inside Fontivo's library.
+/// from BOTH Windows System Fonts (`C:\Windows\Fonts` / `HKLM`) AND User Fonts (`AppData` / `HKCU`)
+/// without touching protected system fonts or deleting the downloaded pack files inside Fontivo.
 pub fn handle_catalog_uninstall_all(
-    req: Request,
+    mut req: Request,
     state: &Arc<RwLock<AppState>>,
     cors_origin: Header,
     json_header: Header,
 ) {
-    let (activator, targets) = {
+    let body = read_body(&mut req);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let is_async = parsed
+        .get("async")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let raw_targets = {
         let st = state.read().unwrap();
-        (
-            Arc::clone(&st.activator),
-            collect_cloud_pack_font_targets(&st, false),
-        )
+        collect_cloud_pack_font_targets(&st, false)
     };
+    let batch_targets: Vec<crate::engine::health::BatchFontTarget> = raw_targets
+        .iter()
+        .map(
+            |(id, path, display, raw, _)| crate::engine::health::BatchFontTarget {
+                id: *id,
+                path: path.clone(),
+                display_name: display.clone(),
+                raw_name: raw.clone(),
+            },
+        )
+        .collect();
 
-    let total_pack_fonts = targets.len();
-    let mut uninstalled_count = 0usize;
-    let mut not_installed_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut deactivated_ids = std::collections::HashSet::new();
-
-    for (id, path, display_name, raw_name, _is_active) in targets {
-        let file_name = Path::new(&path)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .map(|s| s.to_string());
-
-        let mut removed_any = false;
-        let mut had_error = false;
-
-        match activator.uninstall_permanent_with_file(&display_name, file_name.as_deref()) {
-            Ok(removed) => {
-                if removed {
-                    removed_any = true;
-                }
-            }
-            Err(_) => {
-                had_error = true;
-            }
-        }
-
-        if raw_name != display_name {
-            if let Ok(removed) =
-                activator.uninstall_permanent_with_file(&raw_name, file_name.as_deref())
-            {
-                if removed {
-                    removed_any = true;
-                    had_error = false;
-                }
-            }
-        }
-
-        // Also deactivate from RAM if the source pack font was transiently active
-        let _ = activator.deactivate_ram(&path);
-        deactivated_ids.insert(id);
-
-        if removed_any {
-            uninstalled_count += 1;
-        } else if had_error {
-            failed_count += 1;
-        } else {
-            not_installed_count += 1;
-        }
+    if is_async {
+        let job = spawn_turbo_uninstall_job(Arc::clone(state), batch_targets);
+        respond_json(
+            req,
+            200,
+            serde_json::json!({
+                "success": true,
+                "async": true,
+                "jobId": job.job_id,
+                "job": job
+            }),
+            cors_origin,
+            json_header,
+        );
+        return;
     }
 
+    // Synchronous fallback (preserves exact response contract for unit tests)
+    let total_pack_fonts = batch_targets.len();
+    let spec = crate::engine::health::BatchUninstallSpec {
+        targets: batch_targets.clone(),
+        include_system: crate::engine::health::SystemHealthChecker::is_running_as_admin(),
+        include_user: true,
+    };
+    let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+    let res = crate::engine::health::run_turbo_uninstall_worker(&spec, &cancel_flag, None, |_| {});
+
+    let activator = {
+        let st = state.read().unwrap();
+        Arc::clone(&st.activator)
+    };
+    let mut deactivated_ids = std::collections::HashSet::new();
+    for t in &batch_targets {
+        let _ = activator.deactivate_ram(&t.path);
+        deactivated_ids.insert(t.id);
+    }
     if !deactivated_ids.is_empty() {
         let mut st = state.write().unwrap();
         for &id in &deactivated_ids {
@@ -2437,17 +3195,22 @@ pub fn handle_catalog_uninstall_all(
             }
         }
         st.save_active_fonts();
+        if res.succeeded > 0 {
+            let _ = st.refresh_system_fonts();
+        }
     }
 
     respond_json(
         req,
         200,
         serde_json::json!({
-            "success": true,
-            "uninstalledCount": uninstalled_count,
-            "notInstalledCount": not_installed_count,
-            "failedCount": failed_count,
-            "totalPackFonts": total_pack_fonts
+            "success": res.success,
+            "uninstalledCount": res.succeeded,
+            "notInstalledCount": res.skipped,
+            "failedCount": res.failed,
+            "scheduledRebootCount": res.scheduled_reboot,
+            "totalPackFonts": total_pack_fonts,
+            "message": res.message
         }),
         cors_origin,
         json_header,

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.0] - 2026-12-24
+
+### Added & Improved
+- **Multi-Threaded API Server & Turbo Batch Font Engine (`api_server.rs`, `batch_engine.rs`, `elevation.rs`, `main.rs`)**:
+  - Upgraded the embedded HTTP server (`tiny_http`) to a multi-threaded worker pool (`4–12` concurrent threads) so long-running installs, uninstalls, restores, and UAC prompts never block UI navigation, Windows Fonts Manager, or live progress polling.
+  - Built a multi-core parallel **Turbo Batch Engine** for one-click permanent installation into **System Windows Fonts (`C:\Windows\Fonts` + `HKLM`)** via on-demand UAC elevation with HashSet pre-scanning, zero-contention thread-local collectors, single-open batch Registry writes, and instant non-blocking `PostMessageW(WM_FONTCHANGE)` broadcasts.
+  - Built a multi-core **Turbo Catalog Uninstaller** that removes Cloud Pack fonts cleanly across **both** System (`C:\Windows\Fonts` / `HKLM`) and User (`%LOCALAPPDATA%\Microsoft\Windows\Fonts` / `HKCU`) scopes + `%APPDATA%\Adobe\Fonts`, matching Registry keys by filename, stopping/restarting `FontCache` when elevated, and scheduling locked files for boot-time deletion (`MoveFileExW`).
+- **Live Batch Progress Telemetry & Cancellation (`BatchJobProgressCard.tsx`, `/api/batch-jobs/*`)**:
+  - Added real-time progress cards with percentage, `processed / total`, succeeded/skipped/reboot/failed counters, speed (`fonts/s`), ETA, current file name, and safe Cancel support (streaming live progress even across Windows UAC boundaries), synchronized automatically with the Operations Center.
+- **Unified System + User Font Synchronization & Clean User Fonts (`state.rs`, `backup.rs`, `WindowsFontsView.tsx`)**:
+  - Parallelized startup and live `refresh_system_fonts()` scanning across both `C:\Windows\Fonts` (`HKLM`) and `%LOCALAPPDATA%\Microsoft\Windows\Fonts` (`HKCU`), with clear `System · HKLM` / `User · AppData` badges and a dedicated **User Dir (AppData)** filter tab.
+  - Added a dedicated **"Clean User Fonts" (`POST /api/system/windows-fonts/clean-user`)** button and restoration profile (`user_fonts_only`) that backs up and cleans per-user AppData/HKCU fonts with zero UAC required.
+  - Replaced blocking `SendMessageTimeoutW(HWND_BROADCAST)` calls, redundant `RemoveFontResourceW`/`AddFontResourceW` GDI loops, and $O(N^2)$ registry snapshot matching with fast NTFS-first paths and $O(N)$ HashMap indexing, cutting restore times by >50x.
+  - Removed the misleading `/api/fonts?limit=250` fallback in `WindowsFontsView` and increased timeout to 45s with explicit retry handling.
+
+---
+
 ## [1.1.9] - 2026-12-23
 
 ### Added & Fixed

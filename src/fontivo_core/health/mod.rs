@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod batch_engine;
 pub mod cache;
 pub mod elevation;
 pub mod protected;
@@ -7,6 +8,7 @@ pub mod telemetry;
 pub mod types;
 
 pub use backup::*;
+pub use batch_engine::*;
 pub use cache::*;
 pub use elevation::*;
 pub use protected::*;
@@ -54,10 +56,44 @@ impl SystemHealthChecker {
         elevation::run_elevated_worker(worker_args)
     }
 
+    pub fn run_elevated_worker_with_progress<F>(
+        worker_args: &[&str],
+        cancel_flag: &std::sync::atomic::AtomicBool,
+        cancel_file: &Path,
+        on_progress: F,
+    ) -> Result<serde_json::Value, ElevatedError>
+    where
+        F: FnMut(batch_engine::BatchJobProgress),
+    {
+        elevation::run_elevated_worker_with_progress(
+            worker_args,
+            cancel_flag,
+            cancel_file,
+            on_progress,
+        )
+    }
+
     pub fn restore_windows_fonts_with_profile_elevated(
         profile: &str,
     ) -> Result<serde_json::Value, ElevatedError> {
         elevation::restore_windows_fonts_with_profile_elevated(profile)
+    }
+
+    pub fn restore_windows_fonts_with_profile_elevated_progress<F>(
+        profile: &str,
+        cancel_flag: &std::sync::atomic::AtomicBool,
+        cancel_file: &Path,
+        on_progress: F,
+    ) -> Result<serde_json::Value, ElevatedError>
+    where
+        F: FnMut(batch_engine::BatchJobProgress),
+    {
+        elevation::restore_windows_fonts_with_profile_elevated_progress(
+            profile,
+            cancel_flag,
+            cancel_file,
+            on_progress,
+        )
     }
 
     pub fn uninstall_windows_font_elevated(

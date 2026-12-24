@@ -3,6 +3,7 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 import "../setup";
 import WindowsFontsView from "../../src/components/views/WindowsFontsView";
+import BatchJobProgressCard from "../../src/components/common/BatchJobProgressCard";
 
 describe("WindowsFontsView Component & Logic Tests", () => {
   const CORE_FAMILIES = new Set([
@@ -141,16 +142,59 @@ describe("WindowsFontsView Component & Logic Tests", () => {
     expect(new Set(keys).size).toBe(4);
   });
 
-  it("renders initial view container and header with system guard indicators", () => {
+  it("renders initial view container with Clean User Fonts button and User Dir filter", () => {
     const html = renderToString(
       React.createElement(WindowsFontsView, {
         onRefreshStats: () => {},
         t: {},
-        isRtl: false,
+        isRtl: true,
       }),
     );
 
     expect(html).toBeDefined();
     expect(typeof html).toBe("string");
+    expect(html).toContain('data-testid="win-clean-user-fonts-btn"');
+    expect(html).toContain("تنظيف خطوط المستخدم");
+    expect(html).toContain("مجلد المستخدم (AppData)");
+  });
+
+  it("renders BatchJobProgressCard with live telemetry, ETA, speed, and cancel control", () => {
+    const html = renderToString(
+      React.createElement(BatchJobProgressCard, {
+        isRtl: true,
+        onCancel: () => {},
+        job: {
+          jobId: "batch-test-1",
+          kind: "install_all_system",
+          scope: "system",
+          status: "running",
+          phase: "processing",
+          total: 10939,
+          processed: 4200,
+          succeeded: 4100,
+          skipped: 100,
+          failed: 0,
+          scheduledReboot: 0,
+          percent: 38,
+          fontsPerSec: 1850,
+          etaSeconds: 4,
+          elapsedSeconds: 2.3,
+          currentFont: "Cairo-Bold.ttf",
+          elevated: true,
+          cancelled: false,
+          message: "Installing...",
+          error: null,
+          backupId: null,
+          startedAt: 1700000000,
+          updatedAt: 1700000002,
+        },
+      }),
+    );
+
+    expect(html).toContain('data-testid="batch-job-progress-card"');
+    expect(html).toContain('data-testid="batch-job-cancel-btn"');
+    expect(html).toContain("38%");
+    expect(html).toContain("Cairo-Bold.ttf");
+    expect(html).toContain("صلاحيات النظام (UAC)");
   });
 });

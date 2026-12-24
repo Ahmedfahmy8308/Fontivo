@@ -74,8 +74,19 @@ pub fn move_font_file_to_backup(src_path: &Path, dest_path: &Path) -> Result<boo
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create backup font directory: {}", e))?;
     }
-    if fs::rename(src_path, dest_path).is_ok() {
-        return Ok(true);
+    match fs::rename(src_path, dest_path) {
+        Ok(()) => return Ok(true),
+        Err(rename_err) => {
+            // Fast-fail on Windows sharing violation (os error 32: file locked by another process)
+            // instead of wasting a full disk copy + failed delete + backup cleanup.
+            if rename_err.raw_os_error() == Some(32) {
+                return Err(format!(
+                    "Font file '{}' is locked or cannot be removed (skipping registry deletion): {}",
+                    src_path.display(),
+                    rename_err
+                ));
+            }
+        }
     }
     fs::copy(src_path, dest_path).map_err(|e| {
         format!(
@@ -280,23 +291,123 @@ unsafe fn write_registry_snapshot_entry(
 }
 
 pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfileResult, String> {
+    let mut noop = |_p: super::batch_engine::BatchJobProgress| {};
+    restore_windows_fonts_with_profile_progress(profile, None, None, &mut noop)
+}
+
+pub fn restore_windows_fonts_with_profile_progress<F>(
+    profile: &str,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+    cancel_file: Option<&Path>,
+    on_progress: &mut F,
+) -> Result<RestoreProfileResult, String>
+where
+    F: FnMut(super::batch_engine::BatchJobProgress),
+{
     #[cfg(windows)]
     {
-        let local_app_data = env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\".to_string());
-        let backups_root = PathBuf::from(&local_app_data)
-            .join("Fontivo")
-            .join("Backups");
+        use std::collections::HashMap;
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let started_ts = super::batch_engine::now_unix_secs();
+        let backups_root = crate::engine::lifecycle::get_app_data_dir().join("Backups");
         fs::create_dir_all(&backups_root)
             .map_err(|e| format!("Failed to create backups root: {}", e))?;
         let timestamp = current_unix_ts();
 
-        let clean_profile = if profile.to_lowercase().contains("essential")
-            || profile.to_lowercase().contains("creative")
-        {
+        let low = profile.to_lowercase();
+        let clean_profile = if low.contains("user") {
+            "user_fonts_only"
+        } else if low.contains("essential") || low.contains("creative") {
             "essential_creative"
         } else {
             "pure_windows"
         };
+        let is_user_only = clean_profile == "user_fonts_only";
+
+        let mut emit_progress = |phase: &str,
+                                 status: &str,
+                                 processed: usize,
+                                 total: usize,
+                                 succeeded: usize,
+                                 skipped: usize,
+                                 scheduled_reboot: usize,
+                                 current_font: &str,
+                                 message: &str,
+                                 backup_id: Option<&str>| {
+            let elapsed = started.elapsed().as_secs_f64();
+            let pct = if total == 0 {
+                if status == "completed" {
+                    100
+                } else {
+                    5
+                }
+            } else {
+                ((processed.min(total) as f64 / total as f64) * 100.0).round() as u8
+            };
+            let speed = if elapsed > 0.05 && processed > 0 {
+                (processed as f64 / elapsed * 10.0).round() / 10.0
+            } else {
+                0.0
+            };
+            let eta = if speed > 0.1 && total > processed {
+                (((total - processed) as f64 / speed) * 10.0).round() / 10.0
+            } else {
+                0.0
+            };
+            on_progress(super::batch_engine::BatchJobProgress {
+                job_id: String::new(),
+                kind: if is_user_only {
+                    "clean_user_fonts".to_string()
+                } else {
+                    "restore_windows_fonts".to_string()
+                },
+                scope: if is_user_only {
+                    "user".to_string()
+                } else {
+                    "both".to_string()
+                },
+                status: status.to_string(),
+                phase: phase.to_string(),
+                total,
+                processed,
+                succeeded,
+                skipped,
+                failed: 0,
+                scheduled_reboot,
+                percent: pct.min(100),
+                fonts_per_sec: speed,
+                eta_seconds: eta,
+                elapsed_seconds: (elapsed * 100.0).round() / 100.0,
+                current_font: current_font.to_string(),
+                elevated: super::elevation::is_running_as_admin(),
+                cancelled: status == "cancelled",
+                message: message.to_string(),
+                error: None,
+                backup_id: backup_id.map(|s| s.to_string()),
+                started_at: started_ts,
+                updated_at: super::batch_engine::now_unix_secs(),
+            });
+        };
+
+        emit_progress(
+            "scanning",
+            "running",
+            0,
+            0,
+            0,
+            0,
+            0,
+            "",
+            if is_user_only {
+                "Scanning Windows User Fonts (AppData / HKCU)..."
+            } else {
+                "Scanning Windows System & User Fonts..."
+            },
+            None,
+        );
 
         static BACKUP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -315,7 +426,7 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
         let mut tx_log: Vec<TransactionLogEntry> = Vec::new();
         let tx_log_path = backup_dir.join("transaction_log.jsonl");
 
-        // 0. Take full Registry snapshot BEFORE modifying anything
+        // 0. Take full Registry snapshot BEFORE modifying anything and index it in O(N) HashMap
         let pre_snapshot = snapshot_fonts_registry();
         let snapshot_path = backup_dir.join("fonts_registry_snapshot.json");
         let snapshot_json = serde_json::to_string_pretty(&pre_snapshot)
@@ -331,6 +442,29 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             format!("Captured {} registry entries", pre_snapshot.len()),
         );
 
+        let mut snapshot_by_file: HashMap<(String, String), Vec<RegistrySnapshotEntry>> =
+            HashMap::with_capacity(pre_snapshot.len());
+        let mut snapshot_by_name: HashMap<(String, String), Vec<RegistrySnapshotEntry>> =
+            HashMap::with_capacity(pre_snapshot.len());
+        for entry in &pre_snapshot {
+            let hive_key = entry.hive.to_ascii_uppercase();
+            if let Some(fname) = Path::new(&entry.value_data)
+                .file_name()
+                .and_then(|f| f.to_str())
+            {
+                snapshot_by_file
+                    .entry((hive_key.clone(), fname.to_ascii_lowercase()))
+                    .or_default()
+                    .push(entry.clone());
+            }
+            let stripped = super::protected::strip_registry_font_suffix(&entry.value_name)
+                .to_ascii_lowercase();
+            snapshot_by_name
+                .entry((hive_key, stripped))
+                .or_default()
+                .push(entry.clone());
+        }
+
         let subkey: Vec<u16> = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0"
             .encode_utf16()
             .collect();
@@ -342,6 +476,15 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
         let mut already_scheduled_count = 0;
 
         for font in all_fonts {
+            let is_system_path =
+                super::registry::is_system_windows_fonts_path(&font.path) || font.hive == "HKLM";
+
+            // In `user_fonts_only` profile, strictly leave all C:\Windows\Fonts / HKLM fonts untouched.
+            if is_user_only && is_system_path {
+                retained_count += 1;
+                continue;
+            }
+
             let is_core =
                 super::protected::is_protected_system_font(&font.name, &font.family, &font.path);
             if is_core {
@@ -359,15 +502,25 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             // Skip locked fonts that are already backed up, unregistered from Registry,
             // and queued in PendingFileRenameOperations awaiting OS reboot.
             if font.pending_reboot_delete {
-                let has_reg_entry = pre_snapshot.iter().any(|e| {
-                    e.hive.eq_ignore_ascii_case(&font.hive)
-                        && super::registry::registry_value_matches_font(
-                            &e.value_name,
-                            &e.value_data,
-                            Some(&font.name),
-                            &font.path,
-                        )
-                });
+                let hive_key = font.hive.to_ascii_uppercase();
+                let fname_low = Path::new(&font.path)
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let has_reg_entry = snapshot_by_file
+                    .get(&(hive_key, fname_low))
+                    .map(|list| {
+                        list.iter().any(|e| {
+                            super::registry::registry_value_matches_font(
+                                &e.value_name,
+                                &e.value_data,
+                                Some(&font.name),
+                                &font.path,
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
                 if !has_reg_entry {
                     already_scheduled_count += 1;
                     append_transaction_log(
@@ -382,8 +535,6 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                 }
             }
 
-            let is_system_path =
-                super::registry::is_system_windows_fonts_path(&font.path) || font.hive == "HKLM";
             if is_system_path && !is_admin {
                 // Cannot modify system fonts without Administrator elevation
                 continue;
@@ -401,7 +552,7 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             Vec::new();
 
         // Stop Windows FontCache service BEFORE attempting file moves so cached system/user handles release
-        if is_admin && !to_remove.is_empty() {
+        if is_admin && !is_user_only && !to_remove.is_empty() {
             match super::cache::stop_font_cache_service() {
                 Ok(_) => append_transaction_log(
                     &mut tx_log,
@@ -422,34 +573,27 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             }
         }
 
-        // Unregister removable fonts from active GDI session and notify shell before moving files
+        // Emit initial processing progress before moving files
         if !to_remove.is_empty() {
-            for font in &to_remove {
-                let wide_path: Vec<u16> =
-                    font.path.encode_utf16().chain(std::iter::once(0)).collect();
-                unsafe {
-                    let _ = windows::Win32::Graphics::Gdi::RemoveFontResourceW(PCWSTR(
-                        wide_path.as_ptr(),
-                    ));
-                }
-            }
-            use windows::Win32::Foundation::{LPARAM, WPARAM};
-            use windows::Win32::UI::WindowsAndMessaging::{
-                SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
-            };
-            let mut result_lparam = 0usize;
-            unsafe {
-                let _ = SendMessageTimeoutW(
-                    HWND_BROADCAST,
-                    WM_FONTCHANGE,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    1000,
-                    Some(&mut result_lparam),
-                );
-            }
+            emit_progress(
+                "processing",
+                "running",
+                0,
+                to_remove.len(),
+                0,
+                0,
+                0,
+                "",
+                &format!(
+                    "Backing up and cleaning {} installed fonts...",
+                    to_remove.len()
+                ),
+                Some(&backup_id),
+            );
         }
+
+        let mut last_progress_tick = Instant::now();
+        let total_to_remove = to_remove.len();
 
         unsafe {
             let mut hkey_cu = HKEY::default();
@@ -463,7 +607,7 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             .is_ok();
 
             let mut hkey_lm = HKEY::default();
-            let lm_open = if is_admin {
+            let lm_open = if is_admin && !is_user_only {
                 RegOpenKeyExW(
                     HKEY_LOCAL_MACHINE,
                     PCWSTR(subkey.as_ptr()),
@@ -476,7 +620,23 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                 false
             };
 
-            for font in &to_remove {
+            for (idx, font) in to_remove.iter().enumerate() {
+                let cancelled_now = cancel_flag
+                    .map(|f| f.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                    || cancel_file.map(|p| p.exists()).unwrap_or(false);
+                if cancelled_now {
+                    append_transaction_log(
+                        &mut tx_log,
+                        "cancel",
+                        "cancelled",
+                        &font.name,
+                        &font.hive,
+                        "Operation cancelled by user",
+                    );
+                    break;
+                }
+
                 if super::protected::is_protected_system_font(&font.name, &font.family, &font.path)
                 {
                     append_transaction_log(
@@ -497,37 +657,80 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                     .unwrap_or("font.ttf");
                 let dest = backup_fonts_dir.join(fname);
 
-                // Match exact original registry entries from pre_snapshot
-                let matched_reg_entries: Vec<RegistrySnapshotEntry> = pre_snapshot
-                    .iter()
-                    .filter(|e| {
-                        e.hive.eq_ignore_ascii_case(&font.hive)
-                            && !super::protected::is_protected_system_font(
-                                &e.value_name,
-                                &e.value_name,
-                                &e.value_data,
-                            )
-                            && super::registry::registry_value_matches_font(
-                                &e.value_name,
-                                &e.value_data,
-                                Some(&font.name),
-                                &font.path,
-                            )
-                    })
-                    .cloned()
-                    .collect();
+                // O(1) HashMap lookup for exact original registry entries from pre_snapshot
+                let hive_key = font.hive.to_ascii_uppercase();
+                let mut matched_reg_entries: Vec<RegistrySnapshotEntry> = Vec::new();
+                let mut seen_reg_names: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                if let Some(candidates) =
+                    snapshot_by_file.get(&(hive_key.clone(), fname.to_ascii_lowercase()))
+                {
+                    for e in candidates {
+                        if !super::protected::is_protected_system_font(
+                            &e.value_name,
+                            &e.value_name,
+                            &e.value_data,
+                        ) && super::registry::registry_value_matches_font(
+                            &e.value_name,
+                            &e.value_data,
+                            Some(&font.name),
+                            &font.path,
+                        ) && seen_reg_names.insert(e.value_name.to_ascii_lowercase())
+                        {
+                            matched_reg_entries.push(e.clone());
+                        }
+                    }
+                }
+                if let Some(candidates) =
+                    snapshot_by_name.get(&(hive_key, font.name.to_ascii_lowercase()))
+                {
+                    for e in candidates {
+                        if !super::protected::is_protected_system_font(
+                            &e.value_name,
+                            &e.value_name,
+                            &e.value_data,
+                        ) && super::registry::registry_value_matches_font(
+                            &e.value_name,
+                            &e.value_data,
+                            Some(&font.name),
+                            &font.path,
+                        ) && seen_reg_names.insert(e.value_name.to_ascii_lowercase())
+                        {
+                            matched_reg_entries.push(e.clone());
+                        }
+                    }
+                }
 
-                // 1. Ensure unregistered from GDI RAM before moving/removing file
+                // 1. Fast-path: try moving the font file to backup FIRST (~0.05ms on NTFS).
+                //    Only invoke GDI RemoveFontResourceW (expensive ~200ms kernel call) if the
+                //    file is actually locked by an active GDI handle (sharing violation / os error 32).
                 let wide_path: Vec<u16> =
                     font.path.encode_utf16().chain(std::iter::once(0)).collect();
-                let _ =
-                    windows::Win32::Graphics::Gdi::RemoveFontResourceW(PCWSTR(wide_path.as_ptr()));
-
-                // 2. Move font file to backup folder FIRST.
-                //    If locked by an active OS process (sharing violation / os error 32) and elevated as Admin,
-                //    back up cleanly and schedule Windows boot-time deletion via MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT).
+                let mut removed_from_gdi = false;
                 let mut scheduled_reboot = false;
-                let file_deleted = match move_font_file_to_backup(path, &dest) {
+                let first_move = move_font_file_to_backup(path, &dest);
+                let move_result = match first_move {
+                    Ok(deleted) => Ok(deleted),
+                    Err(ref err_msg)
+                        if err_msg.contains("os error 32")
+                            || err_msg
+                                .to_ascii_lowercase()
+                                .contains("being used by another process") =>
+                    {
+                        removed_from_gdi = windows::Win32::Graphics::Gdi::RemoveFontResourceW(
+                            PCWSTR(wide_path.as_ptr()),
+                        )
+                        .as_bool();
+                        if removed_from_gdi {
+                            move_font_file_to_backup(path, &dest)
+                        } else {
+                            first_move
+                        }
+                    }
+                    other => other,
+                };
+
+                let file_deleted = match move_result {
                     Ok(deleted) => deleted,
                     Err(err_msg) => {
                         let is_sharing_lock = err_msg.contains("os error 32")
@@ -541,9 +744,11 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                                     true
                                 }
                                 Err(sched_err) => {
-                                    let _ = windows::Win32::Graphics::Gdi::AddFontResourceW(
-                                        PCWSTR(wide_path.as_ptr()),
-                                    );
+                                    if removed_from_gdi {
+                                        let _ = windows::Win32::Graphics::Gdi::AddFontResourceW(
+                                            PCWSTR(wide_path.as_ptr()),
+                                        );
+                                    }
                                     skipped_count += 1;
                                     skipped_fonts.push(font.name.clone());
                                     append_transaction_log(
@@ -558,9 +763,11 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                                 }
                             }
                         } else {
-                            let _ = windows::Win32::Graphics::Gdi::AddFontResourceW(PCWSTR(
-                                wide_path.as_ptr(),
-                            ));
+                            if removed_from_gdi {
+                                let _ = windows::Win32::Graphics::Gdi::AddFontResourceW(PCWSTR(
+                                    wide_path.as_ptr(),
+                                ));
+                            }
                             skipped_count += 1;
                             skipped_fonts.push(font.name.clone());
                             append_transaction_log(
@@ -689,6 +896,28 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                         deleted_reg_entries.len()
                     ),
                 );
+
+                if (idx & 15) == 0 || last_progress_tick.elapsed().as_millis() >= 120 {
+                    last_progress_tick = Instant::now();
+                    emit_progress(
+                        "processing",
+                        "running",
+                        idx + 1,
+                        total_to_remove,
+                        removed_count,
+                        skipped_count,
+                        scheduled_reboot_count,
+                        fname,
+                        &format!(
+                            "Processed {}/{} fonts (cleaned: {}, skipped: {})...",
+                            idx + 1,
+                            total_to_remove,
+                            removed_count,
+                            skipped_count
+                        ),
+                        Some(&backup_id),
+                    );
+                }
             }
 
             // 4. Post-operation validation: verify all protected system fonts remain registered
@@ -759,21 +988,12 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                 let _ = RegCloseKey(hkey_lm);
             }
 
-            // Broadcast font change notification
+            // Broadcast font change notification asynchronously (never hangs on busy desktop windows)
             use windows::Win32::Foundation::{LPARAM, WPARAM};
             use windows::Win32::UI::WindowsAndMessaging::{
-                SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
+                PostMessageW, HWND_BROADCAST, WM_FONTCHANGE,
             };
-            let mut result_lparam = 0usize;
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_FONTCHANGE,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                1000,
-                Some(&mut result_lparam),
-            );
+            let _ = PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
         }
 
         let total_backed_up = backed_up_entries.len();
@@ -861,7 +1081,12 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
             String::new()
         };
 
-        let msg = if clean_profile == "essential_creative" {
+        let msg = if is_user_only {
+            format!(
+                "تم تنظيف خطوط المستخدم (AppData / HKCU): تم نقل {} خطاً وحفظ {} خطاً في النسخة الاحتياطية مع الإبقاء على {} خط نظام دون مساس.{}{}{}",
+                removed_count, total_backed_up, retained_count, reboot_note, already_note, skipped_note
+            )
+        } else if clean_profile == "essential_creative" {
             format!(
                 "تم الاحتفاظ بخطوط ويندوز الأصلية و{} خطاً أساسياً للتصميم؛ تم نقل {} خطاً وحفظ {} في النسخة الاحتياطية.{}{}{}",
                 retained_count, removed_count, total_backed_up, reboot_note, already_note, skipped_note
@@ -872,6 +1097,19 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
                 removed_count, total_backed_up, reboot_note, already_note, skipped_note
             )
         };
+
+        emit_progress(
+            "done",
+            "completed",
+            total_to_remove,
+            total_to_remove,
+            removed_count,
+            skipped_count,
+            scheduled_reboot_count,
+            "",
+            &msg,
+            Some(&backup_id),
+        );
 
         Ok(RestoreProfileResult {
             success: true,
@@ -890,6 +1128,7 @@ pub fn restore_windows_fonts_with_profile(profile: &str) -> Result<RestoreProfil
     }
     #[cfg(not(windows))]
     {
+        let _ = (cancel_flag, cancel_file, on_progress);
         Ok(RestoreProfileResult {
             success: true,
             profile: profile.to_string(),
@@ -1191,21 +1430,12 @@ pub fn undo_restore_backup(backup_id: &str) -> Result<usize, String> {
                     let _ = RegCloseKey(hkey_lm);
                 }
 
-                // Broadcast font change notification
+                // Broadcast font change notification asynchronously
                 use windows::Win32::Foundation::{LPARAM, WPARAM};
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
+                    PostMessageW, HWND_BROADCAST, WM_FONTCHANGE,
                 };
-                let mut result_lparam = 0usize;
-                let _ = SendMessageTimeoutW(
-                    HWND_BROADCAST,
-                    WM_FONTCHANGE,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    1000,
-                    Some(&mut result_lparam),
-                );
+                let _ = PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
             }
         }
 

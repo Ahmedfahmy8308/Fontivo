@@ -501,7 +501,8 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                         let e = ext.to_lowercase();
                         if e == "ttf" || e == "otf" || e == "ttc" {
                             let norm_path = path.to_string_lossy().to_string();
-                            if seen_paths.insert(norm_path.to_lowercase()) {
+                            let dedup_key = normalize_windows_path_for_compare(&path);
+                            if seen_paths.insert(dedup_key) {
                                 let stem = path
                                     .file_stem()
                                     .and_then(|s| s.to_str())
@@ -538,7 +539,8 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                         let e = ext.to_lowercase();
                         if e == "ttf" || e == "otf" || e == "ttc" {
                             let norm_path = path.to_string_lossy().to_string();
-                            if seen_paths.insert(norm_path.to_lowercase()) {
+                            let dedup_key = normalize_windows_path_for_compare(&path);
+                            if seen_paths.insert(dedup_key) {
                                 let stem = path
                                     .file_stem()
                                     .and_then(|s| s.to_str())
@@ -711,12 +713,22 @@ fn scan_registry_font_hive(
                 };
 
                 let path_str = full_path.to_string_lossy().to_string();
-                let path_lower = path_str.to_lowercase();
+                let dedup_key = normalize_windows_path_for_compare(&full_path);
 
-                if seen_paths.insert(path_lower) {
+                if seen_paths.insert(dedup_key) {
                     let size = fs::metadata(&full_path)
                         .map(|m| m.len() as usize)
                         .unwrap_or(0);
+                    let effective_hive = if is_system_windows_fonts_path(&path_str) {
+                        "HKLM"
+                    } else if path_str
+                        .to_ascii_lowercase()
+                        .contains("\\microsoft\\windows\\fonts\\")
+                    {
+                        "HKCU"
+                    } else {
+                        hive_name
+                    };
                     let is_core =
                         super::protected::is_protected_system_font(&clean_name, &family, &path_str);
                     let is_uninstallable = !is_core;
@@ -727,7 +739,7 @@ fn scan_registry_font_hive(
                         family,
                         path: path_str,
                         size,
-                        hive: hive_name.to_string(),
+                        hive: effective_hive.to_string(),
                         is_system_core: is_core,
                         is_uninstallable,
                         pending_reboot_delete: false,
@@ -764,7 +776,7 @@ pub fn uninstall_windows_font(name: Option<&str>, path_str: &str) -> Result<Stri
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::Graphics::Gdi::{AddFontResourceW, RemoveFontResourceW};
         use windows::Win32::UI::WindowsAndMessaging::{
-            SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
+            PostMessageW, HWND_BROADCAST, WM_FONTCHANGE,
         };
 
         let canonical_str = path.to_string_lossy().to_string();
@@ -860,18 +872,9 @@ pub fn uninstall_windows_font(name: Option<&str>, path_str: &str) -> Result<Stri
             }
         }
 
-        // 4. Broadcast WM_FONTCHANGE
+        // 4. Broadcast WM_FONTCHANGE asynchronously
         unsafe {
-            let mut result = 0usize;
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_FONTCHANGE,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                1500,
-                Some(&mut result),
-            );
+            let _ = PostMessageW(Some(HWND_BROADCAST), WM_FONTCHANGE, WPARAM(0), LPARAM(0));
         }
 
         if scheduled_on_reboot {
