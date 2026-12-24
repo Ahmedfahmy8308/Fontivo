@@ -136,10 +136,10 @@ const ESSENTIAL_DESIGNER_DEFS: &[EssentialCategoryDef] = &[
             "Kanit",
             "Chivo",
             "Commissioner",
-            "Satoshi",
-            "Cabinet Grotesk",
-            "General Sans",
-            "Clash Display",
+            "Josefin Sans",
+            "League Spartan",
+            "Tenor Sans",
+            "Marcellus",
             "Playfair Display",
             "Cormorant Garamond",
             "Fraunces",
@@ -157,7 +157,7 @@ const ESSENTIAL_DESIGNER_DEFS: &[EssentialCategoryDef] = &[
             "Newsreader",
             "Prata",
             "Instrument Serif",
-            "Zodiak",
+            "Abril Fatface",
         ],
     },
     EssentialCategoryDef {
@@ -173,7 +173,7 @@ const ESSENTIAL_DESIGNER_DEFS: &[EssentialCategoryDef] = &[
             "Anton",
             "Antonio",
             "Barlow Condensed",
-            "Big Shoulders Display",
+            "Big Shoulders",
             "League Gothic",
             "Teko",
             "Staatliches",
@@ -333,6 +333,40 @@ fn compact_alnum(raw: &str) -> String {
         .collect()
 }
 
+/// Splits non-alphanumeric separators AND CamelCase boundaries into lowercase words
+/// (e.g., `"QuicksandBookOblique-Regular"` -> `"quicksand book oblique regular"`,
+/// `"BebasNeueBold"` -> `"bebas neue bold"`).
+fn normalize_camel_case_words(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut prev_space = true;
+
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_ascii_alphanumeric() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if !prev_space && ch.is_ascii_uppercase() && i > 0 {
+            let prev = chars[i - 1];
+            let next_is_lower = chars
+                .get(i + 1)
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false);
+            if prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_is_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(ch.to_ascii_lowercase());
+        prev_space = false;
+    }
+
+    out.trim().to_string()
+}
+
 fn is_pure_style_suffix(remainder: &str) -> bool {
     let trimmed = remainder.trim();
     if trimmed.is_empty() {
@@ -490,6 +524,17 @@ fn candidate_matches_catalog_entry(
         }
     }
 
+    // 3. CamelCase glued OpenType/PostScript style names (e.g., "QuicksandBookOblique-Regular", "BebasNeueBold")
+    let camel_words = normalize_camel_case_words(stem_no_ext);
+    if camel_words == alias_words {
+        return true;
+    }
+    if let Some(rest) = camel_words.strip_prefix(alias_words) {
+        if rest.starts_with(' ') && is_pure_style_suffix(rest) {
+            return true;
+        }
+    }
+
     false
 }
 
@@ -524,24 +569,31 @@ pub fn match_essential_designer_family(
                 ));
             }
         }
-        // Safe spelling alias: "Bricolage Grotesk" -> canonical Google Fonts "Bricolage Grotesque"
+        // Safe spelling & historical Google Fonts rename aliases
         entries.push((
             normalize_family_words("Bricolage Grotesk"),
             compact_alnum("Bricolage Grotesk"),
             "Bricolage Grotesque",
             EssentialDesignerCategory::GraphicBranding,
         ));
+        entries.push((
+            normalize_family_words("Big Shoulders Display"),
+            compact_alnum("Big Shoulders Display"),
+            "Big Shoulders",
+            EssentialDesignerCategory::MotionVideo,
+        ));
         // Longest alias first prevents shorter prefixes from stealing longer subfamilies
         entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
         entries
     });
 
-    // Prefer matching against explicit family metadata first, then full font name
-    for candidate in [family, name] {
-        if candidate.trim().is_empty() {
-            continue;
-        }
-        for (alias_words, alias_compact, canonical, cat) in table {
+    // Longest catalog alias across BOTH family and name wins (prevents e.g. truncated
+    // family="Archivo" from stealing name="Archivo Black Regular" away from "Archivo Black").
+    for (alias_words, alias_compact, canonical, cat) in table {
+        for candidate in [family, name] {
+            if candidate.trim().is_empty() {
+                continue;
+            }
             if candidate_matches_catalog_entry(candidate, alias_words, alias_compact) {
                 return Some((*canonical, *cat));
             }
@@ -641,6 +693,7 @@ pub fn is_essential_creative_font(name: &str, family: &str) -> bool {
         "general sans",
         "satoshi",
         "cabinet grotesk",
+        "zodiak",
         "plus jakarta sans",
         "manrope",
         "outfit",
@@ -1436,6 +1489,11 @@ mod tests {
             ("SF Pro Display Semibold", "SF Pro"),
             ("Adobe Arabic Regular", "Adobe Arabic"),
             ("Myriad Pro Regular", "Myriad"),
+            ("Satoshi Bold", "Satoshi"),
+            ("Cabinet Grotesk Medium", "Cabinet Grotesk"),
+            ("General Sans Regular", "General Sans"),
+            ("Clash Display Semibold", "Clash Display"),
+            ("Zodiak Regular", "Zodiak"),
         ];
         for (name, fam) in commercial {
             assert!(
@@ -1502,6 +1560,35 @@ mod tests {
         assert_eq!(
             match_essential_designer_family("Archivo Black Regular", "Archivo Black"),
             Some(("Archivo Black", EssentialDesignerCategory::MotionVideo))
+        );
+        // Even if Windows registry family was truncated to "Archivo", full name still resolves to "Archivo Black"
+        assert_eq!(
+            match_essential_designer_family("Archivo Black Regular", "Archivo"),
+            Some(("Archivo Black", EssentialDesignerCategory::MotionVideo))
+        );
+        // Glued CamelCase OpenType registry names must resolve accurately
+        assert_eq!(
+            match_essential_designer_family(
+                "QuicksandBookOblique-Regular (OpenType)",
+                "QuicksandBookOblique-Regular"
+            ),
+            Some(("Quicksand", EssentialDesignerCategory::GraphicBranding))
+        );
+        assert_eq!(
+            match_essential_designer_family("BebasNeueBold (OpenType)", "BebasNeueBold"),
+            Some(("Bebas Neue", EssentialDesignerCategory::MotionVideo))
+        );
+        // Historical "Big Shoulders Display" alias resolves cleanly to canonical "Big Shoulders"
+        assert_eq!(
+            match_essential_designer_family(
+                "Big Shoulders Display Regular (TrueType)",
+                "Big Shoulders Display"
+            ),
+            Some(("Big Shoulders", EssentialDesignerCategory::MotionVideo))
+        );
+        assert_eq!(
+            match_essential_designer_family("Big Shoulders Bold (TrueType)", "Big Shoulders"),
+            Some(("Big Shoulders", EssentialDesignerCategory::MotionVideo))
         );
         assert_eq!(
             match_essential_designer_family("Montserrat Alternates Bold", "Montserrat Alternates"),

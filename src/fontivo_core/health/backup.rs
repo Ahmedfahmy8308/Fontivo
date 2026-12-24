@@ -389,6 +389,12 @@ where
                 backup_id: backup_id.map(|s| s.to_string()),
                 started_at: started_ts,
                 updated_at: super::batch_engine::now_unix_secs(),
+                step_index: None,
+                step_total: None,
+                local_ready_count: None,
+                downloaded_count: None,
+                already_installed_count: None,
+                failed_families: None,
             });
         };
 

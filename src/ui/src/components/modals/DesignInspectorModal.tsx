@@ -8,8 +8,15 @@ import {
   RefreshCw,
   Zap,
   FolderOpen,
+  Monitor,
+  HardDrive,
+  Globe,
 } from "lucide-react";
 import { inspectDroppedDesignFile } from "../../utils/designDrop";
+import {
+  normalizeAdobeFontEntry,
+  AdobeDocumentFont,
+} from "../views/AdobeBridgeView";
 
 export default function DesignInspectorModal({
   isOpen,
@@ -17,17 +24,28 @@ export default function DesignInspectorModal({
   onRefreshStats,
   t = {},
   isRtl = false,
+  initialInspectResult = null,
 }: any) {
   if (!isOpen) return null;
 
   const [filePath, setFilePath] = useState("");
   const [loading, setLoading] = useState(false);
-  const [inspectResult, setInspectResult] = useState<any>(null);
+  const [inspectResult, setInspectResult] = useState<any>(initialInspectResult);
   const [activating, setActivating] = useState(false);
   const [message, setMessage] = useState<any>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<any>(null);
   const lastUploadedFileRef = useRef<File | null>(null);
+
+  const getNormalizedFonts = (res: any): AdobeDocumentFont[] => {
+    const rawList =
+      Array.isArray(res?.resolvedFonts) && res.resolvedFonts.length > 0
+        ? res.resolvedFonts
+        : Array.isArray(res?.fonts)
+          ? res.fonts
+          : [];
+    return rawList.map(normalizeAdobeFontEntry);
+  };
 
   const handleInspectUploadedFile = async (file: File) => {
     lastUploadedFileRef.current = file;
@@ -40,7 +58,7 @@ export default function DesignInspectorModal({
       });
       if (data.success) {
         setInspectResult(data);
-        if (!data.fonts || data.fonts.length === 0) {
+        if (getNormalizedFonts(data).length === 0) {
           setMessage({
             type: "info",
             text: isRtl
@@ -75,7 +93,7 @@ export default function DesignInspectorModal({
       const data = await res.json();
       if (data.success) {
         setInspectResult(data);
-        if (data.fonts.length === 0) {
+        if (getNormalizedFonts(data).length === 0) {
           setMessage({
             type: "info",
             text: isRtl
@@ -122,22 +140,34 @@ export default function DesignInspectorModal({
     }
   };
 
+  const normalizedFonts = inspectResult ? getNormalizedFonts(inspectResult) : [];
+  const totalCount = normalizedFonts.length;
+  const systemList = normalizedFonts.filter((f) => f.status === "system");
+  const ramActiveList = normalizedFonts.filter(
+    (f) => f.status !== "system" && Boolean(f.inRam ?? f.active),
+  );
+  const localList = normalizedFonts.filter((f) => f.status === "local");
+  const activatableList = normalizedFonts.filter(
+    (f) =>
+      f.status === "local" &&
+      !Boolean(f.inRam ?? f.active) &&
+      f.fontId !== undefined &&
+      f.fontId !== null,
+  );
+  const missingList = normalizedFonts.filter((f) => f.status === "missing");
+
   const handleActivateAll = async () => {
-    if (!inspectResult || !inspectResult.fonts) return;
-    const available = inspectResult.fonts.filter(
-      (f: any) => f.available && f.id !== undefined && f.id !== null,
-    );
-    if (available.length === 0) return;
+    if (activatableList.length === 0) return;
 
     setActivating(true);
     try {
       const res = await fetch("/api/activate-batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: available.map((f: any) => f.id) }),
+        body: JSON.stringify({ ids: activatableList.map((f) => f.fontId) }),
       });
       const data = await res.json();
-      const count = data.activatedCount ?? available.length;
+      const count = data.activatedCount ?? activatableList.length;
       if (data.success) {
         setMessage({
           type: "success",
@@ -165,31 +195,70 @@ export default function DesignInspectorModal({
     }
   };
 
-  const totalCount = inspectResult?.fonts?.length || 0;
-  const availableList = inspectResult?.fonts?.filter((f) => f.available) || [];
-  const missingList = inspectResult?.fonts?.filter((f) => !f.available) || [];
-  const activeCount =
-    inspectResult?.fonts?.filter((f) => f.isActive)?.length || 0;
+  const renderModalFontBadge = (font: AdobeDocumentFont) => {
+    if (font.status === "system") {
+      return (
+        <span
+          data-testid="modal-badge-system"
+          className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-400 border border-teal-500/30 text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1"
+        >
+          <Monitor className="w-2.5 h-2.5 shrink-0" />
+          <span>{isRtl ? "مثبت بالنظام ✓" : "Installed on System ✓"}</span>
+        </span>
+      );
+    }
+    if (Boolean(font.inRam ?? font.active)) {
+      return (
+        <span
+          data-testid="modal-badge-ram"
+          className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold whitespace-nowrap"
+        >
+          {isRtl ? "مفعل بالرام ✓" : "Active in RAM ✓"}
+        </span>
+      );
+    }
+    if (font.status === "local") {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1">
+          <HardDrive className="w-2.5 h-2.5 shrink-0" />
+          <span>{isRtl ? "متاح محلياً" : "Available Locally"}</span>
+        </span>
+      );
+    }
+    if (font.status === "google") {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1">
+          <Globe className="w-2.5 h-2.5 shrink-0" />
+          <span>{isRtl ? "متاح في Google Fonts" : "Google Fonts"}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-full bg-[var(--color-control)] text-[var(--color-text-dim)] border border-[var(--color-border)] text-[10px] font-medium whitespace-nowrap">
+        {isRtl ? "غير موجود" : "Missing"}
+      </span>
+    );
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-6 select-none animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 select-none animate-in fade-in duration-150"
       dir={isRtl ? "rtl" : "ltr"}
     >
       <div className="w-full max-w-3xl max-h-[85vh] bg-[var(--color-back-card)] rounded-2xl border border-[var(--color-border)] shadow-2xl flex flex-col overflow-hidden text-[var(--color-text-main)]">
         {/* Header */}
-        <div className="p-4 px-6 border-b border-[var(--color-border)] flex items-center justify-between bg-[var(--color-back-header)]">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[var(--color-action)]/15 border border-[var(--color-action)]/30 flex items-center justify-center text-[var(--color-action)]">
+        <div className="p-4 px-5 sm:px-6 border-b border-[var(--color-border)] flex items-center justify-between gap-3 bg-[var(--color-back-header)]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[var(--color-action)]/15 border border-[var(--color-action)]/30 flex items-center justify-center text-[var(--color-action)] shrink-0">
               <FileSearch className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-base font-bold text-[var(--color-text-header)]">
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-[var(--color-text-header)] leading-tight">
                 {isRtl
                   ? "فاحص ملفات التصميم (Design Inspector)"
                   : "Design File Inspector"}
               </h2>
-              <p className="text-[11px] text-[var(--color-text-muted)]">
+              <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
                 {isRtl
                   ? "استخرج جميع الخطوط المستخدمة في تصاميم PSD / PSB / AI / INDD (حتى 5 GB) وفعلها بضغطة زر"
                   : "Extract fonts used in PSD / PSB / AI / INDD / PDF (up to 5 GB) and activate them in one click"}
@@ -198,14 +267,14 @@ export default function DesignInspectorModal({
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] hover:bg-[var(--color-control)] transition cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text-header)] hover:bg-[var(--color-control)] transition cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1 bg-[var(--color-back-main)]">
+        <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1 bg-[var(--color-back-main)]">
           {/* Drag & Drop Area */}
           <div
             onDragOver={handleDragOver}
@@ -243,7 +312,7 @@ export default function DesignInspectorModal({
                 ? "أو أدخل مسار الملف يدوياً:"
                 : "Or enter file path manually:"}
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <input
                 type="text"
                 placeholder={
@@ -254,11 +323,11 @@ export default function DesignInspectorModal({
                 value={filePath}
                 onChange={(e: any) => setFilePath(e.target.value)}
                 onKeyDown={(e: any) => e.key === "Enter" && handleInspect()}
-                className="flex-1 bg-[var(--color-control)] border border-[var(--color-border)] rounded-xl px-3 py-2 text-xs text-[var(--color-text-header)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-action)]"
+                className="flex-1 min-w-[180px] bg-[var(--color-control)] border border-[var(--color-border)] rounded-xl px-3 py-2 text-xs text-[var(--color-text-header)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-action)]"
               />
               <button
                 onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] text-[var(--color-text-main)] text-xs transition flex items-center gap-1.5 shrink-0 border border-[var(--color-border)] cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-[var(--color-control)] hover:bg-[var(--color-control-hover)] text-[var(--color-text-main)] text-xs transition flex items-center gap-1.5 shrink-0 border border-[var(--color-border)] cursor-pointer whitespace-nowrap"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 <span>{isRtl ? "استعراض" : "Browse"}</span>
@@ -266,7 +335,7 @@ export default function DesignInspectorModal({
               <button
                 onClick={() => handleInspect()}
                 disabled={loading || !filePath.trim()}
-                className="px-4 py-2 rounded-xl bg-[var(--color-action)] hover:opacity-90 text-white font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--color-action)] hover:opacity-90 text-white font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {loading ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -321,45 +390,74 @@ export default function DesignInspectorModal({
                     )}
                 </div>
               )}
+
               {/* Stats Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">
                   <div className="text-[10px] text-[var(--color-text-muted)]">
                     {isRtl ? "إجمالي الخطوط" : "Total Fonts"}
                   </div>
-                  <div className="text-base font-bold text-[var(--color-text-header)] mt-0.5">
+                  <div className="text-base font-bold text-[var(--color-text-header)] mt-0.5 font-mono">
                     {totalCount}
                   </div>
                 </div>
                 <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">
                   <div className="text-[10px] text-[var(--color-text-muted)]">
-                    {isRtl ? "متوفر بالمكتبة" : "Available"}
+                    {isRtl ? "مثبت بالنظام" : "System"}
                   </div>
-                  <div className="text-base font-bold text-[var(--color-green)] mt-0.5">
-                    {availableList.length}
+                  <div className="text-base font-bold text-teal-400 mt-0.5 font-mono">
+                    {systemList.length}
                   </div>
                 </div>
                 <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">
                   <div className="text-[10px] text-[var(--color-text-muted)]">
-                    {isRtl ? "مفعل حالياً" : "Active"}
+                    {isRtl ? "متاح محلياً" : "Local Library"}
                   </div>
-                  <div className="text-base font-bold text-[var(--color-text-header)] mt-0.5">
-                    {activeCount}
+                  <div className="text-base font-bold text-sky-400 mt-0.5 font-mono">
+                    {localList.length}
+                  </div>
+                </div>
+                <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">
+                  <div className="text-[10px] text-[var(--color-text-muted)]">
+                    {isRtl ? "مفعل بالرام" : "Active in RAM"}
+                  </div>
+                  <div
+                    data-testid="modal-ram-active-count"
+                    className="text-base font-bold text-emerald-400 mt-0.5 font-mono"
+                  >
+                    {ramActiveList.length}
                   </div>
                 </div>
                 <div className="p-3 bg-[var(--color-back-card)] rounded-xl border border-[var(--color-border)] text-center">
                   <div className="text-[10px] text-[var(--color-text-muted)]">
                     {isRtl ? "غير متوفر" : "Missing"}
                   </div>
-                  <div className="text-base font-bold text-rose-400 mt-0.5">
+                  <div className="text-base font-bold text-rose-400 mt-0.5 font-mono">
                     {missingList.length}
                   </div>
                 </div>
               </div>
 
+              {/* Inspected Fonts List */}
+              {normalizedFonts.length > 0 && (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pe-1">
+                  {normalizedFonts.map((font, idx) => (
+                    <div
+                      key={`${font.name}-${idx}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--color-back-card)] border border-[var(--color-border-subtle)] text-xs min-w-0"
+                    >
+                      <span className="font-mono font-bold text-[var(--color-text-header)] truncate">
+                        {font.postScriptName || font.name}
+                      </span>
+                      <div className="shrink-0">{renderModalFontBadge(font)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Batch Actions */}
-              {availableList.length > 0 && (
-                <div className="flex items-center gap-3 pt-2">
+              {activatableList.length > 0 && (
+                <div className="flex items-center gap-3 pt-1">
                   <button
                     onClick={handleActivateAll}
                     disabled={activating}
@@ -368,8 +466,8 @@ export default function DesignInspectorModal({
                     <Zap className="w-3.5 h-3.5" />
                     <span>
                       {isRtl
-                        ? `تفعيل جميع خطوط التصميم في الرام (${availableList.length})`
-                        : `Activate All Design Fonts in RAM (${availableList.length})`}
+                        ? `تفعيل جميع خطوط التصميم في الرام (${activatableList.length})`
+                        : `Activate All Design Fonts in RAM (${activatableList.length})`}
                     </span>
                   </button>
                 </div>

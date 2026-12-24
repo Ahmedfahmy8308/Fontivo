@@ -321,3 +321,150 @@ fn test_async_batch_jobs_lifecycle_and_multithreaded_api_concurrency() {
 
     let _ = fs::remove_dir_all(&temp_data);
 }
+
+#[test]
+fn test_v122_essential_designer_windows_fonts_and_adobe_in_ram_http_contracts() {
+    use Fontivo::server::state::FontRecord;
+
+    let temp_data = make_temp_dir("fontivo_v122_http_contracts");
+    let (base, state) = start_isolated_server(&temp_data);
+
+    // 1. GET /api/system/windows-fonts includes `isEssentialCreative`
+    let win_fonts = resp_json(
+        ureq::get(&format!("{}/api/system/windows-fonts", base))
+            .call()
+            .expect("GET /api/system/windows-fonts should succeed"),
+    );
+    let win_arr = win_fonts.as_array().expect("windows-fonts array");
+    assert!(!win_arr.is_empty());
+    assert!(
+        win_arr[0].get("isEssentialCreative").is_some(),
+        "GET /api/system/windows-fonts items must include isEssentialCreative"
+    );
+
+    // 2. GET /api/system/essential-designer includes pre-install source breakdown counts
+    let ed = resp_json(
+        ureq::get(&format!("{}/api/system/essential-designer", base))
+            .call()
+            .expect("GET /api/system/essential-designer should succeed"),
+    );
+    assert_eq!(ed["success"], true);
+    let total_fams = ed["totalCatalogFamilies"].as_u64().unwrap();
+    let inst_fams = ed["installedFamiliesCount"].as_u64().unwrap();
+    let local_only = ed["localOnlyFamiliesCount"].as_u64().unwrap();
+    let google_dl = ed["googleDownloadFamiliesCount"].as_u64().unwrap();
+    assert_eq!(total_fams, 139);
+    assert_eq!(inst_fams + local_only + google_dl, total_fams);
+
+    for cat in ed["categories"].as_array().unwrap() {
+        let cf = cat["familyCount"].as_u64().unwrap();
+        let ci = cat["installedFamiliesCount"].as_u64().unwrap();
+        let cl = cat["localOnlyFamiliesCount"].as_u64().unwrap();
+        let cg = cat["googleDownloadFamiliesCount"].as_u64().unwrap();
+        assert_eq!(ci + cl + cg, cf);
+    }
+
+    // 3. Adobe pending-activations & resolve_fonts_four_tier keep system fonts inRam=false
+    {
+        let mut st = state.write().unwrap();
+        st.fonts.push(FontRecord {
+            id: 101,
+            name: "Gabriola".to_string(),
+            path: r"C:\Windows\Fonts\Gabriola.ttf".to_string(),
+            category: "02 - English Fonts".to_string(),
+            sub_category: Some("Windows System Fonts".to_string()),
+            family: Some("Gabriola".to_string()),
+            format: "TTF".to_string(),
+            size: 1024,
+            is_arabic: false,
+            is_latin: true,
+            is_bilingual: false,
+            is_variable: false,
+            weight: 400,
+            source: "system".to_string(),
+            is_active: false,
+            is_favorite: false,
+            display_name: Some("Gabriola".to_string()),
+            style: Some("Regular".to_string()),
+            post_script_name: Some("Gabriola".to_string()),
+            glyph_count: Some(500),
+            has_tashkeel: false,
+            has_extended_arabic: false,
+            has_arabic_numerals: false,
+            has_western_numerals: true,
+            is_local: true,
+        });
+        st.fonts.push(FontRecord {
+            id: 102,
+            name: "StudioActive-Regular.ttf".to_string(),
+            path: temp_data.join("StudioActive-Regular.ttf").to_string_lossy().to_string(),
+            category: "02 - English Fonts".to_string(),
+            sub_category: None,
+            family: Some("Studio Active".to_string()),
+            format: "TTF".to_string(),
+            size: 1024,
+            is_arabic: false,
+            is_latin: true,
+            is_bilingual: false,
+            is_variable: false,
+            weight: 400,
+            source: "local".to_string(),
+            is_active: true,
+            is_favorite: false,
+            display_name: Some("Studio Active Regular".to_string()),
+            style: Some("Regular".to_string()),
+            post_script_name: Some("StudioActive-Regular".to_string()),
+            glyph_count: Some(500),
+            has_tashkeel: false,
+            has_extended_arabic: false,
+            has_arabic_numerals: false,
+            has_western_numerals: true,
+            is_local: true,
+        });
+        st.active_font_ids.insert(102);
+
+        let gmap = std::collections::HashMap::new();
+        let (resolved, counts) = Fontivo::server::routes::adobe::resolve_fonts_four_tier(
+            &[
+                "Gabriola".to_string(),
+                "StudioActive-Regular".to_string(),
+            ],
+            &st,
+            &gmap,
+        );
+        assert_eq!(counts.system, 1);
+        assert_eq!(counts.local, 1);
+        assert_eq!(counts.in_ram, 1);
+        assert_eq!(resolved[0].status, "system");
+        assert!(!resolved[0].in_ram);
+        assert_eq!(resolved[1].status, "local");
+        assert!(resolved[1].in_ram);
+    }
+
+    // 4. Optional live verification on real user PSD if present locally
+    let real_psd = Path::new(r"C:\Users\ahmed\Downloads\Members certificate 2.psd");
+    if real_psd.is_file() {
+        let meta = Fontivo::scanner::adobe_scanner::AdobeScanner::extract_font_names_with_meta(
+            real_psd,
+        )
+        .expect("real PSD should scan cleanly");
+        assert!(!meta.fonts.is_empty());
+        let st = state.read().unwrap();
+        let gmap = std::collections::HashMap::new();
+        let (resolved, counts) =
+            Fontivo::server::routes::adobe::resolve_fonts_four_tier(&meta.fonts, &st, &gmap);
+        if let Some(gab) = resolved
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case("Gabriola"))
+        {
+            assert_eq!(gab.status, "system");
+            assert!(
+                !gab.in_ram,
+                "Gabriola Windows system font in real PSD must never report inRam = true"
+            );
+            assert_eq!(counts.in_ram, 0);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&temp_data);
+}

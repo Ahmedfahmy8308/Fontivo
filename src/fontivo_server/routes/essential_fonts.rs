@@ -13,7 +13,7 @@ use crate::engine::health::{
     is_valid_font_header, list_batch_jobs_for_owner, match_essential_designer_family,
     run_turbo_install_worker, update_batch_job, BatchFontTarget, BatchInstallSpec,
     BatchJobProgress, BatchResultPayload, ElevatedError, EssentialDesignerCategory,
-    SystemHealthChecker, WindowsFontItem, ESSENTIAL_DESIGNER_TARGET_FONTS,
+    FailedFamilyEntry, SystemHealthChecker, WindowsFontItem, ESSENTIAL_DESIGNER_TARGET_FONTS,
     TARGET_TOTAL_WORKSTATION_FONTS,
 };
 use crate::engine::LibraryStorageManager;
@@ -47,6 +47,8 @@ pub struct EssentialCategoryStatus {
     pub estimated_fonts: usize,
     pub installed_families_count: usize,
     pub installed_fonts_count: usize,
+    pub local_only_families_count: usize,
+    pub google_download_families_count: usize,
     pub families: Vec<EssentialFamilyStatus>,
 }
 
@@ -60,6 +62,9 @@ pub struct EssentialDesignerStatusResponse {
     pub essential_target_count: usize,
     pub local_ready_count: usize,
     pub total_catalog_families: usize,
+    pub installed_families_count: usize,
+    pub local_only_families_count: usize,
+    pub google_download_families_count: usize,
     pub categories: Vec<EssentialCategoryStatus>,
 }
 
@@ -109,33 +114,91 @@ fn is_italic_style_hint(style: Option<&str>, name: &str) -> bool {
     combined.contains("italic") || combined.contains("oblique")
 }
 
-/// Scans `%LOCALAPPDATA%\Fontivo\Fonts\Google` (including `<Family>` subfolders) for local
-/// `.ttf`/`.otf`/`.ttc` files matching Essential Designer families.
-fn scan_local_google_dir_files(google_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if !google_dir.is_dir() {
-        return out;
+const MAX_DIR_SCAN_DEPTH: usize = 10;
+
+/// Collects ALL managed Fontivo local font directories (deduplicated by normalized path)
+/// so strict local-first discovery checks every Fontivo folder before ever touching the network:
+/// `Fonts/EssentialDesigner`, `Fonts/Google`, `Fonts/Packs`, `Fonts/Imported`, `Fonts/Custom`,
+/// `Extracted`, and `Downloads`.
+pub fn collect_managed_local_font_dirs(data_dir: &Path) -> Vec<PathBuf> {
+    let candidates = vec![
+        data_dir.join("Fonts").join("EssentialDesigner"),
+        data_dir.join("Fonts").join("Google"),
+        data_dir.join("Fonts").join("Packs"),
+        data_dir.join("Fonts").join("Imported"),
+        data_dir.join("Fonts").join("Custom"),
+        data_dir.join("Downloads"),
+        LibraryStorageManager::get_storage_dir().join("EssentialDesigner"),
+        LibraryStorageManager::get_google_dir(),
+        LibraryStorageManager::get_packs_dir(),
+        LibraryStorageManager::get_imported_dir(),
+        LibraryStorageManager::get_custom_dir(),
+        LibraryStorageManager::get_extracted_dir(),
+        LibraryStorageManager::get_downloads_dir(),
+    ];
+
+    let mut seen: HashSet<String> = HashSet::with_capacity(candidates.len());
+    let mut dirs = Vec::with_capacity(candidates.len());
+    for dir in candidates {
+        let key = normalize_font_path_key(&dir.to_string_lossy());
+        if !key.is_empty() && seen.insert(key) {
+            dirs.push(dir);
+        }
     }
-    let Ok(entries) = fs::read_dir(google_dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            if is_font_file_ext(&p) {
-                out.push(p);
+    dirs
+}
+
+/// Recursively scans all provided Fontivo managed directories (bounded depth, symlink-safe)
+/// for local `.ttf`/`.otf`/`.ttc`/`.otc` files matching Essential Designer families.
+pub fn scan_managed_font_dirs_recursive(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut visited_dirs: HashSet<String> = HashSet::new();
+    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
+
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let canon_key = normalize_font_path_key(
+            &root
+                .canonicalize()
+                .unwrap_or_else(|_| root.clone())
+                .to_string_lossy(),
+        );
+        if visited_dirs.insert(canon_key) {
+            stack.push((root.clone(), 0));
+        }
+    }
+
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
             }
-        } else if p.is_dir() {
-            if let Ok(sub) = fs::read_dir(&p) {
-                for sub_entry in sub.flatten() {
-                    let sp = sub_entry.path();
-                    if sp.is_file() && is_font_file_ext(&sp) {
-                        out.push(sp);
-                    }
+            let p = entry.path();
+            if ft.is_file() {
+                if is_font_file_ext(&p) {
+                    out.push(p);
+                }
+            } else if ft.is_dir() && depth < MAX_DIR_SCAN_DEPTH {
+                let canon_key = normalize_font_path_key(
+                    &p.canonicalize()
+                        .unwrap_or_else(|_| p.clone())
+                        .to_string_lossy(),
+                );
+                if visited_dirs.insert(canon_key) {
+                    stack.push((p, depth + 1));
                 }
             }
         }
     }
+
     out
 }
 
@@ -231,11 +294,16 @@ pub fn build_essential_designer_status(
 
     let catalog_categories = crate::engine::health::get_essential_designer_categories();
     let mut total_catalog_families = 0usize;
+    let mut total_installed_families = 0usize;
+    let mut total_local_only_families = 0usize;
+    let mut total_google_download_families = 0usize;
     let mut category_statuses = Vec::with_capacity(catalog_categories.len());
 
     for cat in catalog_categories {
         let mut installed_families_count = 0usize;
         let mut installed_fonts_count = 0usize;
+        let mut local_only_families_count = 0usize;
+        let mut google_download_families_count = 0usize;
         let mut family_statuses = Vec::with_capacity(cat.families.len());
 
         for fam_name in &cat.families {
@@ -249,6 +317,10 @@ pub fn build_essential_designer_status(
             if installed {
                 installed_families_count += 1;
                 installed_fonts_count += count_installed;
+            } else if local_available {
+                local_only_families_count += 1;
+            } else {
+                google_download_families_count += 1;
             }
 
             family_statuses.push(EssentialFamilyStatus {
@@ -260,6 +332,9 @@ pub fn build_essential_designer_status(
 
         let family_count = family_statuses.len();
         total_catalog_families += family_count;
+        total_installed_families += installed_families_count;
+        total_local_only_families += local_only_families_count;
+        total_google_download_families += google_download_families_count;
 
         category_statuses.push(EssentialCategoryStatus {
             id: cat.id,
@@ -271,6 +346,8 @@ pub fn build_essential_designer_status(
             estimated_fonts: cat.estimated_fonts,
             installed_families_count,
             installed_fonts_count,
+            local_only_families_count,
+            google_download_families_count,
             families: family_statuses,
         });
     }
@@ -283,6 +360,9 @@ pub fn build_essential_designer_status(
         essential_target_count: ESSENTIAL_DESIGNER_TARGET_FONTS,
         local_ready_count,
         total_catalog_families,
+        installed_families_count: total_installed_families,
+        local_only_families_count: total_local_only_families,
+        google_download_families_count: total_google_download_families,
         categories: category_statuses,
     }
 }
@@ -297,7 +377,7 @@ pub fn handle_get_essential_designer(
     json_header: Header,
 ) {
     let windows_fonts = SystemHealthChecker::enumerate_windows_fonts();
-    let (local_fonts_snapshot, state_google_dir) = {
+    let (local_fonts_snapshot, state_data_dir) = {
         let st = state.read().unwrap();
         let locals: Vec<FontRecord> = st
             .fonts
@@ -305,17 +385,14 @@ pub fn handle_get_essential_designer(
             .filter(|f| is_offline_non_system_font(f))
             .cloned()
             .collect();
-        (locals, st.data_dir.join("Fonts").join("Google"))
+        (locals, st.data_dir.clone())
     };
 
-    let mut extra_google_files = scan_local_google_dir_files(&state_google_dir);
-    let configured_google_dir = LibraryStorageManager::get_google_dir();
-    if configured_google_dir != state_google_dir {
-        extra_google_files.extend(scan_local_google_dir_files(&configured_google_dir));
-    }
+    let managed_dirs = collect_managed_local_font_dirs(&state_data_dir);
+    let extra_local_files = scan_managed_font_dirs_recursive(&managed_dirs);
 
     let response =
-        build_essential_designer_status(&windows_fonts, &local_fonts_snapshot, &extra_google_files);
+        build_essential_designer_status(&windows_fonts, &local_fonts_snapshot, &extra_local_files);
 
     respond_json_str(
         req,
@@ -615,25 +692,28 @@ fn resolve_essential_google_font_urls(
 
 /// Downloads up to `per_family_cap` lightweight font files for `family` into
 /// `%LOCALAPPDATA%\Fontivo\Fonts\Google\<SafeFamily>\`.
+/// Returns `Ok(paths)` with at least 1 valid font file, or `Err(reason)` if no valid files could be retrieved.
 fn download_essential_family_files(
     family: &str,
     available_variants: Option<&[String]>,
     google_dir: &Path,
     per_family_cap: usize,
     cancel_flag: &AtomicBool,
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>, String> {
     if cancel_flag.load(Ordering::Relaxed) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let safe_dir = sanitize_family_folder_name(family);
     let family_dir = google_dir.join(&safe_dir);
-    if fs::create_dir_all(&family_dir).is_err() {
-        return Vec::new();
+    let urls = resolve_essential_google_font_urls(family, available_variants, per_family_cap);
+    if urls.is_empty() {
+        return Err("No downloadable font files found on Google Fonts".to_string());
     }
 
-    let urls = resolve_essential_google_font_urls(family, available_variants, per_family_cap);
     let mut downloaded_paths = Vec::new();
+    let mut last_error: Option<String> = None;
+    let mut created_dir = false;
 
     for (style_label, url) in urls {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -645,11 +725,7 @@ fn download_essential_family_files(
             "ttf"
         };
         let file_stem = format!("{}-{}", safe_dir.replace(' ', ""), style_label);
-        let Ok(target_path) =
-            crate::server::security::resolve_safe_font_path(&family_dir, &file_stem, ext)
-        else {
-            continue;
-        };
+        let target_path = family_dir.join(format!("{}.{}", file_stem, ext));
 
         if target_path.is_file() && is_valid_font_header(&target_path) {
             downloaded_paths.push(target_path);
@@ -662,23 +738,56 @@ fn download_essential_family_files(
             url
         };
 
-        if let Ok(bytes) = crate::server::security::safe_download_font_bytes(&normalized_url) {
-            let tmp = target_path.with_extension("tmp");
-            if fs::write(&tmp, &bytes).is_ok() {
-                if fs::rename(&tmp, &target_path).is_err() {
-                    let _ = fs::write(&target_path, &bytes);
-                    let _ = fs::remove_file(&tmp);
+        match crate::server::security::safe_download_font_bytes(&normalized_url) {
+            Ok(bytes) => {
+                if !family_dir.exists() {
+                    if let Err(e) = fs::create_dir_all(&family_dir) {
+                        last_error = Some(format!("Failed to create font cache directory: {}", e));
+                        continue;
+                    }
+                    created_dir = true;
                 }
-                if is_valid_font_header(&target_path) {
-                    downloaded_paths.push(target_path);
+                let Ok(safe_target) =
+                    crate::server::security::resolve_safe_font_path(&family_dir, &file_stem, ext)
+                else {
+                    last_error = Some("Invalid target font filename".to_string());
+                    continue;
+                };
+                let tmp = safe_target.with_extension("tmp");
+                if fs::write(&tmp, &bytes).is_ok() {
+                    if fs::rename(&tmp, &safe_target).is_err() {
+                        let _ = fs::write(&safe_target, &bytes);
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    if is_valid_font_header(&safe_target) {
+                        downloaded_paths.push(safe_target);
+                    } else {
+                        let _ = fs::remove_file(&safe_target);
+                        last_error =
+                            Some("Downloaded file failed font binary header validation".to_string());
+                    }
                 } else {
-                    let _ = fs::remove_file(&target_path);
+                    last_error = Some("Failed to write downloaded font file to disk".to_string());
                 }
+            }
+            Err(err) => {
+                last_error = Some(err.to_string());
             }
         }
     }
 
-    downloaded_paths
+    if downloaded_paths.is_empty() {
+        if created_dir {
+            let _ = fs::remove_dir(&family_dir);
+        }
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        return Err(last_error
+            .unwrap_or_else(|| "Download failed or no valid font files returned".to_string()));
+    }
+
+    Ok(downloaded_paths)
 }
 
 fn index_downloaded_fonts_into_state(
@@ -806,7 +915,7 @@ fn execute_essential_designer_install(
     state: Arc<RwLock<AppState>>,
     selected_categories: Vec<EssentialDesignerCategory>,
     clean_scope: String,
-    max_fonts: usize,
+    explicit_max_fonts: Option<usize>,
     cancel_flag: Arc<AtomicBool>,
 ) -> BatchResultPayload {
     let started = Instant::now();
@@ -821,20 +930,20 @@ fn execute_essential_designer_install(
         }
     }
     let selected_family_set: HashSet<String> = selected_families.iter().cloned().collect();
-    let per_family_cap = if selected_families.is_empty() {
-        DEFAULT_MAX_WEIGHTS_PER_FAMILY
-    } else {
-        (max_fonts / selected_families.len()).clamp(DEFAULT_MAX_WEIGHTS_PER_FAMILY, 8)
-    };
 
     // =========================================================================
-    // STEP 1: Scan installed Windows fonts + collect local matching files
+    // STEP 1 / 3: Scan installed Windows fonts + collect local matching files
     // =========================================================================
     update_batch_job(job_id, |p| {
+        p.step_index = Some(1);
+        p.step_total = Some(3);
         p.phase = "scanning".to_string();
         p.percent = 2;
+        p.local_ready_count = Some(0);
+        p.downloaded_count = Some(0);
+        p.already_installed_count = Some(0);
         p.message = format!(
-            "Scanning installed Windows fonts & local library for {} Essential Designer families...",
+            "Step 1/3: Scanning installed Windows fonts & local library for {} Essential Designer families...",
             selected_families.len()
         );
     });
@@ -843,6 +952,7 @@ fn execute_essential_designer_install(
     let mut installed_filenames_lower: HashSet<String> =
         HashSet::with_capacity(windows_fonts.len());
     let mut installed_families_present: HashSet<&'static str> = HashSet::new();
+    let mut already_installed_essential_fonts = 0usize;
 
     for wf in &windows_fonts {
         if let Some(fname) = Path::new(&wf.path).file_name().and_then(|f| f.to_str()) {
@@ -850,10 +960,46 @@ fn execute_essential_designer_install(
         }
         if let Some((canonical, _)) = match_essential_designer_family(&wf.name, &wf.family) {
             installed_families_present.insert(canonical);
+            already_installed_essential_fonts += 1;
         }
     }
 
-    let (local_snapshot, state_google_dir) = {
+    let already_installed_families_count = selected_families
+        .iter()
+        .filter(|fam| installed_families_present.contains(fam.as_str()))
+        .count();
+    let families_needing_install = selected_families
+        .len()
+        .saturating_sub(already_installed_families_count);
+
+    // Respect explicit maxFonts when supplied; otherwise budget cleanly toward the ~800 target
+    // while guaranteeing every missing selected family receives at least 1 font cut.
+    let max_fonts = match explicit_max_fonts {
+        Some(explicit) => explicit.clamp(1, 2000),
+        None => {
+            let remaining_to_target =
+                ESSENTIAL_DESIGNER_TARGET_FONTS.saturating_sub(already_installed_essential_fonts);
+            remaining_to_target
+                .max(families_needing_install)
+                .clamp(1, ESSENTIAL_DESIGNER_TARGET_FONTS)
+        }
+    };
+    let per_family_cap = if families_needing_install == 0 {
+        DEFAULT_MAX_WEIGHTS_PER_FAMILY
+    } else if explicit_max_fonts.is_none()
+        && max_fonts < families_needing_install.saturating_mul(4)
+    {
+        (max_fonts / families_needing_install).clamp(1, DEFAULT_MAX_WEIGHTS_PER_FAMILY)
+    } else {
+        (max_fonts / families_needing_install).clamp(1, DEFAULT_MAX_WEIGHTS_PER_FAMILY)
+            .max(if max_fonts >= families_needing_install.saturating_mul(4) {
+                DEFAULT_MAX_WEIGHTS_PER_FAMILY
+            } else {
+                1
+            })
+    };
+
+    let (local_snapshot, state_data_dir) = {
         let st = state.read().unwrap();
         let locals: Vec<FontRecord> = st
             .fonts
@@ -861,7 +1007,7 @@ fn execute_essential_designer_install(
             .filter(|f| is_offline_non_system_font(f))
             .cloned()
             .collect();
-        (locals, st.data_dir.join("Fonts").join("Google"))
+        (locals, st.data_dir.clone())
     };
 
     let configured_google_dir = LibraryStorageManager::get_google_dir();
@@ -905,12 +1051,12 @@ fn execute_essential_designer_install(
             });
     }
 
-    // Also inspect local Fonts/Google subfolders for previously downloaded files not yet in state.fonts
-    let mut extra_google_files = scan_local_google_dir_files(&state_google_dir);
-    if configured_google_dir != state_google_dir {
-        extra_google_files.extend(scan_local_google_dir_files(&configured_google_dir));
-    }
-    for gp in extra_google_files {
+    // Strict local-first recursive disk scan across ALL Fontivo managed directories
+    // (EssentialDesigner, Google, Packs, Imported, Custom, Extracted, Downloads)
+    // so cached/local fonts are ALWAYS reused with ZERO redundant downloads.
+    let managed_dirs = collect_managed_local_font_dirs(&state_data_dir);
+    let extra_local_files = scan_managed_font_dirs_recursive(&managed_dirs);
+    for gp in extra_local_files {
         if !gp.is_file() || !is_valid_font_header(&gp) {
             continue;
         }
@@ -963,12 +1109,15 @@ fn execute_essential_designer_install(
         if install_targets.len() >= max_fonts {
             break;
         }
+        if installed_families_present.contains(fam.as_str()) {
+            continue;
+        }
         if let Some(cands) = candidates_by_family.remove(fam.as_str()) {
-            if !cands.is_empty() {
-                families_with_local_files.insert(fam.clone());
-            }
             let selected_cands =
                 select_lightweight_family_files(cands, &installed_filenames_lower, per_family_cap);
+            if !selected_cands.is_empty() {
+                families_with_local_files.insert(fam.clone());
+            }
             for cand in selected_cands {
                 if install_targets.len() >= max_fonts {
                     break;
@@ -988,8 +1137,24 @@ fn execute_essential_designer_install(
         }
     }
 
+    let local_files_count = install_targets.len();
+
+    update_batch_job(job_id, |p| {
+        p.step_index = Some(1);
+        p.step_total = Some(3);
+        p.phase = "scanning".to_string();
+        p.percent = 4;
+        p.local_ready_count = Some(local_files_count);
+        p.downloaded_count = Some(0);
+        p.already_installed_count = Some(already_installed_families_count);
+        p.message = format!(
+            "Step 1/3 complete: {} local library fonts ready ({} families already installed).",
+            local_files_count, already_installed_families_count
+        );
+    });
+
     // =========================================================================
-    // STEP 2: Parallel download missing families (up to 4 concurrent threads)
+    // STEP 2 / 3: Parallel download missing families (up to 4 concurrent threads)
     // =========================================================================
     let missing_families: Vec<String> = selected_families
         .iter()
@@ -1001,19 +1166,24 @@ fn execute_essential_designer_install(
         .collect();
 
     let mut downloaded_files_count = 0usize;
+    let mut failed_families: Vec<FailedFamilyEntry> = Vec::new();
     let did_download_phase = !missing_families.is_empty() && install_targets.len() < max_fonts;
 
     if did_download_phase && !cancel_flag.load(Ordering::Relaxed) {
         let total_missing = missing_families.len();
         update_batch_job(job_id, |p| {
+            p.step_index = Some(2);
+            p.step_total = Some(3);
             p.phase = "downloading".to_string();
             p.total = total_missing;
             p.processed = 0;
             p.percent = 5;
+            p.local_ready_count = Some(local_files_count);
+            p.downloaded_count = Some(0);
+            p.already_installed_count = Some(already_installed_families_count);
             p.message = format!(
-                "Downloading {} missing Essential Designer font families ({} local files ready)...",
-                total_missing,
-                install_targets.len()
+                "Step 2/3: Downloading {} missing families from Google Fonts ({} local files ready)...",
+                total_missing, local_files_count
             );
         });
 
@@ -1026,8 +1196,10 @@ fn execute_essential_designer_install(
         let dl_started = Instant::now();
         let cursor = AtomicUsize::new(0);
         let done_families = AtomicUsize::new(0);
+        let dl_files_live = AtomicUsize::new(0);
         let total_budget_used = AtomicUsize::new(install_targets.len());
         let collected_downloads: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        let failed_families_shared: Mutex<Vec<FailedFamilyEntry>> = Mutex::new(Vec::new());
         let last_update = Mutex::new(Instant::now());
 
         let worker_count = MAX_DOWNLOAD_WORKERS.min(total_missing).max(1);
@@ -1040,8 +1212,10 @@ fn execute_essential_designer_install(
                 let google_ref = &google_dir;
                 let cursor_ref = &cursor;
                 let done_ref = &done_families;
+                let dl_files_ref = &dl_files_live;
                 let budget_ref = &total_budget_used;
                 let collected_ref = &collected_downloads;
+                let failed_ref = &failed_families_shared;
                 let gate_ref = &last_update;
                 let cancel_ref = &cancel_flag;
 
@@ -1067,18 +1241,41 @@ fn execute_essential_designer_install(
                         .get(&family.to_ascii_lowercase())
                         .map(|v| v.as_slice());
 
-                    let paths = download_essential_family_files(
+                    match download_essential_family_files(
                         family,
                         variants_opt,
                         google_ref,
                         cap,
                         cancel_ref,
-                    );
-
-                    if !paths.is_empty() {
-                        budget_ref.fetch_add(paths.len(), Ordering::Relaxed);
-                        let mut guard = collected_ref.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.extend(paths);
+                    ) {
+                        Ok(paths) if !paths.is_empty() => {
+                            let added = paths.len();
+                            budget_ref.fetch_add(added, Ordering::Relaxed);
+                            dl_files_ref.fetch_add(added, Ordering::Relaxed);
+                            let mut guard = collected_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.extend(paths);
+                        }
+                        Ok(_) => {
+                            if !cancel_ref.load(Ordering::Relaxed) {
+                                let mut fguard =
+                                    failed_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                fguard.push(FailedFamilyEntry {
+                                    family: family.clone(),
+                                    reason: "Download failed or no valid font files returned"
+                                        .to_string(),
+                                });
+                            }
+                        }
+                        Err(reason) => {
+                            if !cancel_ref.load(Ordering::Relaxed) {
+                                let mut fguard =
+                                    failed_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                fguard.push(FailedFamilyEntry {
+                                    family: family.clone(),
+                                    reason,
+                                });
+                            }
+                        }
                     }
 
                     let completed_now = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1101,7 +1298,10 @@ fn execute_essential_designer_install(
                             let pct = 5
                                 + (((completed_now as f64 / missing_ref.len().max(1) as f64) * 45.0)
                                     .round() as u8);
+                            let live_dl_count = dl_files_ref.load(Ordering::Relaxed);
                             update_batch_job(job_id, |p| {
+                                p.step_index = Some(2);
+                                p.step_total = Some(3);
                                 p.phase = "downloading".to_string();
                                 p.total = missing_ref.len();
                                 p.processed = completed_now;
@@ -1111,8 +1311,11 @@ fn execute_essential_designer_install(
                                 p.elapsed_seconds =
                                     (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
                                 p.current_font = family.clone();
+                                p.local_ready_count = Some(local_files_count);
+                                p.downloaded_count = Some(live_dl_count);
+                                p.already_installed_count = Some(already_installed_families_count);
                                 p.message = format!(
-                                    "Downloading Essential Designer fonts ({}/{}) — {}...",
+                                    "Step 2/3: Downloading from Google Fonts ({}/{}) — {}...",
                                     completed_now,
                                     missing_ref.len(),
                                     family
@@ -1128,6 +1331,10 @@ fn execute_essential_designer_install(
             .into_inner()
             .unwrap_or_else(|e| e.into_inner());
         downloaded_files_count = downloaded_paths.len();
+        failed_families = failed_families_shared
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        failed_families.sort_by(|a, b| a.family.cmp(&b.family));
 
         let new_targets = index_downloaded_fonts_into_state(&state, &downloaded_paths);
         for t in new_targets {
@@ -1149,8 +1356,8 @@ fn execute_essential_designer_install(
     if cancel_flag.load(Ordering::Relaxed) {
         let elapsed_final = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         let msg = format!(
-            "Cancelled Essential Designer installation after {:.1}s ({} files downloaded).",
-            elapsed_final, downloaded_files_count
+            "Cancelled Essential Designer installation after {:.1}s ({} local ready, {} downloaded).",
+            elapsed_final, local_files_count, downloaded_files_count
         );
         update_batch_job(job_id, |p| {
             p.status = "cancelled".to_string();
@@ -1158,6 +1365,10 @@ fn execute_essential_designer_install(
             p.cancelled = true;
             p.eta_seconds = 0.0;
             p.elapsed_seconds = elapsed_final;
+            p.local_ready_count = Some(local_files_count);
+            p.downloaded_count = Some(downloaded_files_count);
+            p.already_installed_count = Some(already_installed_families_count);
+            p.failed_families = Some(failed_families.clone());
             p.message = msg.clone();
         });
         return BatchResultPayload {
@@ -1169,7 +1380,7 @@ fn execute_essential_designer_install(
             processed: 0,
             succeeded: 0,
             skipped: 0,
-            failed: 0,
+            failed: failed_families.len(),
             scheduled_reboot: 0,
             elapsed_seconds: elapsed_final,
             message: msg,
@@ -1182,20 +1393,37 @@ fn execute_essential_designer_install(
 
     if install_targets.is_empty() {
         let elapsed_final = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-        let msg = if missing_families.is_empty() {
-            "All selected Essential Designer fonts are already installed in Windows.".to_string()
+        let failed_count = failed_families.len();
+        let msg = if missing_families.is_empty() && failed_count == 0 {
+            format!(
+                "All {} selected Essential Designer families are already installed in Windows.",
+                already_installed_families_count
+            )
+        } else if failed_count > 0 {
+            format!(
+                "No new Essential Designer fonts could be installed ({} families already installed, {} families failed to download).",
+                already_installed_families_count, failed_count
+            )
         } else {
             format!(
-                "No new Essential Designer font files could be sourced ({} families already installed).",
-                installed_families_present.len()
+                "No new Essential Designer font files required installation ({} families already installed).",
+                already_installed_families_count
             )
         };
         update_batch_job(job_id, |p| {
+            p.step_index = Some(3);
+            p.step_total = Some(3);
             p.status = "completed".to_string();
             p.phase = "done".to_string();
             p.percent = 100;
+            p.skipped = already_installed_families_count;
+            p.failed = failed_count;
             p.eta_seconds = 0.0;
             p.elapsed_seconds = elapsed_final;
+            p.local_ready_count = Some(local_files_count);
+            p.downloaded_count = Some(downloaded_files_count);
+            p.already_installed_count = Some(already_installed_families_count);
+            p.failed_families = Some(failed_families.clone());
             p.message = msg.clone();
         });
         return BatchResultPayload {
@@ -1206,8 +1434,8 @@ fn execute_essential_designer_install(
             total: 0,
             processed: 0,
             succeeded: 0,
-            skipped: installed_families_present.len(),
-            failed: 0,
+            skipped: already_installed_families_count,
+            failed: failed_count,
             scheduled_reboot: 0,
             elapsed_seconds: elapsed_final,
             message: msg,
@@ -1219,7 +1447,7 @@ fn execute_essential_designer_install(
     }
 
     // =========================================================================
-    // STEP 3: Batch-install permanently into Windows (System via UAC or User)
+    // STEP 3 / 3: Batch-install permanently into Windows (System via UAC or User)
     // =========================================================================
     let target_count = install_targets.len();
     let pct_base: u8 = if did_download_phase { 50 } else { 5 };
@@ -1256,12 +1484,18 @@ fn execute_essential_designer_install(
 
     let install_result: Result<BatchResultPayload, String> = if needs_uac {
         update_batch_job(job_id, |p| {
+            p.step_index = Some(3);
+            p.step_total = Some(3);
             p.phase = "elevating".to_string();
             p.total = target_count;
             p.processed = 0;
             p.percent = pct_base;
+            p.local_ready_count = Some(local_files_count);
+            p.downloaded_count = Some(downloaded_files_count);
+            p.already_installed_count = Some(already_installed_families_count);
+            p.failed_families = Some(failed_families.clone());
             p.message = format!(
-                "Requesting Windows Administrator permission (UAC) to install {} Essential Designer fonts into C:\\Windows\\Fonts...",
+                "Step 3/3: Requesting Windows Administrator permission (UAC) to install {} Essential Designer fonts into C:\\Windows\\Fonts...",
                 target_count
             );
         });
@@ -1286,6 +1520,7 @@ fn execute_essential_designer_install(
             Ok(()) => {
                 let spec_str = spec_file.to_string_lossy().to_string();
                 let jid = job_id.to_string();
+                let failed_for_cb = failed_families.clone();
                 let uac_res = SystemHealthChecker::run_elevated_worker_with_progress(
                     &["--elevated-batch-install", &spec_str],
                     &cancel_flag,
@@ -1294,6 +1529,8 @@ fn execute_essential_designer_install(
                         let mapped_phase = map_install_phase(&snap.phase);
                         let mapped_pct = map_install_percent(snap.percent);
                         update_batch_job(&jid, |p| {
+                            p.step_index = Some(3);
+                            p.step_total = Some(3);
                             p.phase = mapped_phase;
                             p.total = snap.total;
                             p.processed = snap.processed;
@@ -1307,6 +1544,10 @@ fn execute_essential_designer_install(
                                 (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
                             p.current_font = snap.current_font;
                             p.elevated = true;
+                            p.local_ready_count = Some(local_files_count);
+                            p.downloaded_count = Some(downloaded_files_count);
+                            p.already_installed_count = Some(already_installed_families_count);
+                            p.failed_families = Some(failed_for_cb.clone());
                             p.message = snap.message;
                         });
                     },
@@ -1321,11 +1562,17 @@ fn execute_essential_designer_install(
                         let elapsed_final =
                             (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
                         update_batch_job(job_id, |p| {
+                            p.step_index = Some(3);
+                            p.step_total = Some(3);
                             p.status = "cancelled".to_string();
                             p.phase = "cancelled".to_string();
                             p.cancelled = true;
                             p.eta_seconds = 0.0;
                             p.elapsed_seconds = elapsed_final;
+                            p.local_ready_count = Some(local_files_count);
+                            p.downloaded_count = Some(downloaded_files_count);
+                            p.already_installed_count = Some(already_installed_families_count);
+                            p.failed_families = Some(failed_families.clone());
                             p.message = msg.clone();
                         });
                         return BatchResultPayload {
@@ -1353,21 +1600,30 @@ fn execute_essential_designer_install(
         }
     } else {
         update_batch_job(job_id, |p| {
+            p.step_index = Some(3);
+            p.step_total = Some(3);
             p.phase = "installing".to_string();
             p.total = target_count;
             p.processed = 0;
             p.percent = pct_base;
+            p.local_ready_count = Some(local_files_count);
+            p.downloaded_count = Some(downloaded_files_count);
+            p.already_installed_count = Some(already_installed_families_count);
+            p.failed_families = Some(failed_families.clone());
             p.message = format!(
-                "Installing {} Essential Designer fonts permanently...",
+                "Step 3/3: Installing {} Essential Designer fonts permanently...",
                 target_count
             );
         });
 
         let jid = job_id.to_string();
+        let failed_for_cb = failed_families.clone();
         let payload = run_turbo_install_worker(&spec, &cancel_flag, None, move |snap| {
             let mapped_phase = map_install_phase(&snap.phase);
             let mapped_pct = map_install_percent(snap.percent);
             update_batch_job(&jid, |p| {
+                p.step_index = Some(3);
+                p.step_total = Some(3);
                 p.phase = mapped_phase;
                 p.total = snap.total;
                 p.processed = snap.processed;
@@ -1380,6 +1636,10 @@ fn execute_essential_designer_install(
                 p.elapsed_seconds = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
                 p.current_font = snap.current_font.clone();
                 p.elevated = snap.elevated;
+                p.local_ready_count = Some(local_files_count);
+                p.downloaded_count = Some(downloaded_files_count);
+                p.already_installed_count = Some(already_installed_families_count);
+                p.failed_families = Some(failed_for_cb.clone());
                 p.message = snap.message.clone();
             });
         });
@@ -1387,14 +1647,20 @@ fn execute_essential_designer_install(
     };
 
     // =========================================================================
-    // STEP 4: Refresh AppState system fonts & finalize job
+    // STEP 4: Refresh AppState system fonts & finalize job report
     // =========================================================================
     match install_result {
         Ok(mut res) => {
             if res.succeeded > 0 {
                 update_batch_job(job_id, |p| {
+                    p.step_index = Some(3);
+                    p.step_total = Some(3);
                     p.phase = "syncing".to_string();
                     p.percent = 99;
+                    p.local_ready_count = Some(local_files_count);
+                    p.downloaded_count = Some(downloaded_files_count);
+                    p.already_installed_count = Some(already_installed_families_count);
+                    p.failed_families = Some(failed_families.clone());
                     p.message = "Synchronizing Windows Fonts & Fontivo library...".to_string();
                 });
                 {
@@ -1406,18 +1672,26 @@ fn execute_essential_designer_install(
 
             let elapsed_final = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
             res.elapsed_seconds = elapsed_final;
-            if downloaded_files_count > 0 && res.success && !res.cancelled {
+            if res.success && !res.cancelled {
+                let failed_fam_note = if failed_families.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} families failed", failed_families.len())
+                };
                 res.message = format!(
-                    "Installed {} Essential Designer fonts ({} downloaded, {} already installed, {} failed) in {:.1}s",
+                    "Installed {} Essential Designer fonts ({} local, {} Google Fonts, {} families already installed{}) in {:.1}s",
                     res.succeeded,
+                    local_files_count,
                     downloaded_files_count,
-                    res.skipped,
-                    res.failed,
+                    already_installed_families_count,
+                    failed_fam_note,
                     elapsed_final
                 );
             }
 
             update_batch_job(job_id, |p| {
+                p.step_index = Some(3);
+                p.step_total = Some(3);
                 p.status = if res.cancelled {
                     "cancelled".to_string()
                 } else if res.success {
@@ -1443,6 +1717,10 @@ fn execute_essential_designer_install(
                 p.elapsed_seconds = elapsed_final;
                 p.elevated = res.elevated;
                 p.cancelled = res.cancelled;
+                p.local_ready_count = Some(local_files_count);
+                p.downloaded_count = Some(downloaded_files_count);
+                p.already_installed_count = Some(already_installed_families_count);
+                p.failed_families = Some(failed_families.clone());
                 p.message = res.message.clone();
                 p.error = res.error.clone();
             });
@@ -1451,10 +1729,16 @@ fn execute_essential_designer_install(
         Err(err_msg) => {
             let elapsed_final = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
             update_batch_job(job_id, |p| {
+                p.step_index = Some(3);
+                p.step_total = Some(3);
                 p.status = "failed".to_string();
                 p.phase = "failed".to_string();
                 p.eta_seconds = 0.0;
                 p.elapsed_seconds = elapsed_final;
+                p.local_ready_count = Some(local_files_count);
+                p.downloaded_count = Some(downloaded_files_count);
+                p.already_installed_count = Some(already_installed_families_count);
+                p.failed_families = Some(failed_families.clone());
                 p.error = Some(err_msg.clone());
                 p.message = err_msg.clone();
             });
@@ -1515,10 +1799,7 @@ pub fn handle_install_essential_designer(
         Some(ref s) if s == "user" => "user".to_string(),
         _ => "system".to_string(),
     };
-    let max_fonts = payload
-        .max_fonts
-        .unwrap_or(ESSENTIAL_DESIGNER_TARGET_FONTS)
-        .clamp(1, 2000);
+    let explicit_max_fonts = payload.max_fonts.map(|m| m.clamp(1, 2000));
     let is_async = payload.is_async.unwrap_or(true);
 
     let owner_dir = {
@@ -1565,7 +1846,7 @@ pub fn handle_install_essential_designer(
                 state_bg,
                 selected_categories,
                 clean_scope,
-                max_fonts,
+                explicit_max_fonts,
                 cancel_flag,
             );
         });
@@ -1591,9 +1872,10 @@ pub fn handle_install_essential_designer(
         Arc::clone(state),
         selected_categories,
         clean_scope,
-        max_fonts,
+        explicit_max_fonts,
         cancel_flag,
     );
+    let job_snapshot = get_batch_job(&job_id);
     respond_json(
         req,
         200,
@@ -1607,6 +1889,10 @@ pub fn handle_install_essential_designer(
             "failedCount": res.failed,
             "total": res.total,
             "elapsedSeconds": res.elapsed_seconds,
+            "localReadyCount": job_snapshot.as_ref().and_then(|j| j.local_ready_count).unwrap_or(0),
+            "downloadedCount": job_snapshot.as_ref().and_then(|j| j.downloaded_count).unwrap_or(0),
+            "alreadyInstalledCount": job_snapshot.as_ref().and_then(|j| j.already_installed_count).unwrap_or(0),
+            "failedFamilies": job_snapshot.as_ref().and_then(|j| j.failed_families.clone()).unwrap_or_default(),
             "message": res.message,
             "error": res.error
         }),
@@ -1730,6 +2016,7 @@ mod tests {
                 size: 1000,
                 hive: "HKLM".to_string(),
                 is_system_core: true,
+                is_essential_creative: false,
                 is_uninstallable: false,
                 pending_reboot_delete: false,
             },
@@ -1741,6 +2028,7 @@ mod tests {
                 size: 1000,
                 hive: "HKLM".to_string(),
                 is_system_core: false,
+                is_essential_creative: true,
                 is_uninstallable: true,
                 pending_reboot_delete: false,
             },
@@ -1752,6 +2040,7 @@ mod tests {
                 size: 1000,
                 hive: "HKLM".to_string(),
                 is_system_core: false,
+                is_essential_creative: true,
                 is_uninstallable: true,
                 pending_reboot_delete: false,
             },
@@ -1763,6 +2052,14 @@ mod tests {
         assert_eq!(status.essential_target_count, 800);
         assert_eq!(status.windows_core_count, 1);
         assert_eq!(status.essential_installed_count, 2);
+        assert_eq!(status.installed_families_count, 1);
+        assert_eq!(status.local_only_families_count, 0);
+        assert_eq!(
+            status.installed_families_count
+                + status.local_only_families_count
+                + status.google_download_families_count,
+            status.total_catalog_families
+        );
         assert_eq!(status.categories.len(), 5);
 
         let arabic_cat = status
@@ -1772,6 +2069,13 @@ mod tests {
             .expect("arabic_essential category");
         assert_eq!(arabic_cat.installed_families_count, 1);
         assert_eq!(arabic_cat.installed_fonts_count, 2);
+        assert_eq!(arabic_cat.local_only_families_count, 0);
+        assert_eq!(
+            arabic_cat.installed_families_count
+                + arabic_cat.local_only_families_count
+                + arabic_cat.google_download_families_count,
+            arabic_cat.family_count
+        );
         let cairo = arabic_cat
             .families
             .iter()
@@ -1789,11 +2093,22 @@ mod tests {
             "essentialTargetCount",
             "localReadyCount",
             "totalCatalogFamilies",
+            "installedFamiliesCount",
+            "localOnlyFamiliesCount",
+            "googleDownloadFamiliesCount",
             "categories",
         ] {
             assert!(
                 json.get(key).is_some(),
                 "Missing top-level JSON key '{}'",
+                key
+            );
+        }
+        let first_cat = &json["categories"][0];
+        for key in ["localOnlyFamiliesCount", "googleDownloadFamiliesCount"] {
+            assert!(
+                first_cat.get(key).is_some(),
+                "Missing category JSON key '{}'",
                 key
             );
         }
@@ -1817,5 +2132,111 @@ mod tests {
 
         let err = parse_selected_categories(Some(&["nonexistent_cat".to_string()]));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_local_first_recursive_discovery_across_all_managed_folders() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fontivo_local_first_discovery_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        // Place valid TTF headers across ALL 6 Fontivo managed directories (including deeply nested Packs)
+        let samples = [
+            (
+                root.join("Fonts")
+                    .join("EssentialDesigner")
+                    .join("Inter")
+                    .join("Inter-Regular.ttf"),
+                "Inter",
+            ),
+            (
+                root.join("Fonts")
+                    .join("Google")
+                    .join("Josefin Sans")
+                    .join("JosefinSans-Bold.ttf"),
+                "Josefin Sans",
+            ),
+            (
+                root.join("Fonts")
+                    .join("Packs")
+                    .join("pack-essential-007")
+                    .join("Library")
+                    .join("Latin")
+                    .join("Families")
+                    .join("Montserrat")
+                    .join("Montserrat-Bold.ttf"),
+                "Montserrat",
+            ),
+            (
+                root.join("Fonts")
+                    .join("Imported")
+                    .join("Studio")
+                    .join("Cairo")
+                    .join("Cairo-Regular.ttf"),
+                "Cairo",
+            ),
+            (
+                root.join("Fonts")
+                    .join("Custom")
+                    .join("JetBrainsMono-Regular.ttf"),
+                "JetBrains Mono",
+            ),
+            (
+                root.join("Downloads")
+                    .join("BigShoulders-Bold.ttf"),
+                "Big Shoulders",
+            ),
+        ];
+
+        for (p, _) in &samples {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, [0x00u8, 0x01, 0x00, 0x00, 0x00, 0x0A]).unwrap();
+        }
+
+        let roots = vec![
+            root.join("Fonts").join("EssentialDesigner"),
+            root.join("Fonts").join("Google"),
+            root.join("Fonts").join("Packs"),
+            root.join("Fonts").join("Imported"),
+            root.join("Fonts").join("Custom"),
+            root.join("Downloads"),
+        ];
+        let discovered = scan_managed_font_dirs_recursive(&roots);
+        assert_eq!(discovered.len(), samples.len());
+
+        // Simulate post-"Restore Pure Windows Core Only" state (0 Essential fonts installed in Windows):
+        // All 6 families MUST be classified as localOnly (NOT requiring Google Fonts download!)
+        let status = build_essential_designer_status(&[], &[], &discovered);
+        assert_eq!(status.installed_families_count, 0);
+        assert_eq!(status.local_only_families_count, 6);
+        assert_eq!(status.local_ready_count, 6);
+        assert_eq!(
+            status.google_download_families_count,
+            status.total_catalog_families - 6
+        );
+
+        for (_, fam_name) in &samples {
+            let found = status
+                .categories
+                .iter()
+                .flat_map(|c| c.families.iter())
+                .find(|f| f.name == *fam_name)
+                .unwrap_or_else(|| panic!("Missing family '{}' in catalog status", fam_name));
+            assert!(!found.installed);
+            assert!(
+                found.local_available,
+                "Family '{}' must be discovered locally across managed Fontivo directories",
+                fam_name
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

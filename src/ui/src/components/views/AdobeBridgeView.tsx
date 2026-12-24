@@ -59,6 +59,7 @@ export interface AdobeDocumentFont {
   fontId?: string | number | null;
   googleFamily?: string | null;
   active: boolean;
+  inRam?: boolean;
 }
 
 export interface PendingAdobeDocument {
@@ -85,7 +86,6 @@ export function normalizeAdobeFontEntry(f: any): AdobeDocumentFont {
   const rawStatus = String(f?.status ?? "").toLowerCase();
   const fontId = f?.fontId ?? f?.matchedId ?? f?.id ?? null;
   const googleFamily = f?.googleFamily ?? f?.google_family ?? null;
-  const active = Boolean(f?.active || f?.isActive || rawStatus === "active");
 
   let status: AdobeFontTier = "missing";
   if (rawStatus === "system" || f?.source === "system") {
@@ -101,6 +101,22 @@ export function normalizeAdobeFontEntry(f: any): AdobeDocumentFont {
     status = "local";
   }
 
+  const rawInRam =
+    typeof f?.inRam === "boolean"
+      ? f.inRam
+      : typeof f?.in_ram === "boolean"
+        ? f.in_ram
+        : undefined;
+  const rawActive = Boolean(f?.active || f?.isActive || rawStatus === "active");
+  // System fonts installed in Windows are NEVER labeled as RAM-active
+  const inRam =
+    status === "system"
+      ? false
+      : rawInRam !== undefined
+        ? rawInRam
+        : rawActive;
+  const active = status === "system" ? false : inRam;
+
   return {
     name,
     postScriptName: f?.postScriptName || name,
@@ -109,6 +125,7 @@ export function normalizeAdobeFontEntry(f: any): AdobeDocumentFont {
     fontId,
     googleFamily,
     active,
+    inRam,
   };
 }
 
@@ -183,8 +200,17 @@ export function normalizePendingActivations(
         : Number(counts.missing ?? doc.missingCount ?? doc.missing_count ?? 0);
 
       const activeCount = hasFontsList
-        ? fonts.filter((f) => f.active).length
-        : Number(counts.active ?? doc.activeCount ?? 0);
+        ? fonts.filter(
+            (f) => f.status !== "system" && Boolean(f.inRam ?? f.active),
+          ).length
+        : Number(
+            counts.inRam ??
+              counts.in_ram ??
+              doc.inRamCount ??
+              counts.active ??
+              doc.activeCount ??
+              0,
+          );
 
       const matchedFontIds: Array<string | number> = Array.isArray(
         doc.matchedFontIds || doc.matched_font_ids || doc.fontIds,
@@ -327,7 +353,9 @@ export function formatInspectData(data: any, fallbackPath?: string) {
       id: normalized.fontId,
       isMatched,
       available: isMatched,
-      isActive: normalized.active,
+      isActive:
+        normalized.status !== "system" &&
+        Boolean(normalized.inRam ?? normalized.active),
     };
   });
 
@@ -365,6 +393,7 @@ export default function AdobeBridgeView({
   isRtl = false,
   initialBridgeMeta = undefined,
   initialInspectResult = null,
+  initialPendingDocs = [],
 }: any) {
   const [analyzing, setAnalyzing] = useState(false);
   const [inspectResult, setInspectResult] = useState<any>(initialInspectResult);
@@ -376,7 +405,9 @@ export default function AdobeBridgeView({
   >(null);
 
   // Live Multi-Document Adobe Monitor State
-  const [pendingDocs, setPendingDocs] = useState<PendingAdobeDocument[]>([]);
+  const [pendingDocs, setPendingDocs] = useState<PendingAdobeDocument[]>(
+    () => (Array.isArray(initialPendingDocs) ? initialPendingDocs : []),
+  );
   const [bridgeMeta, setBridgeMeta] = useState<AdobeBridgeMetadata>(() =>
     normalizeAdobeBridgeMetadata(initialBridgeMeta),
   );
@@ -656,18 +687,24 @@ export default function AdobeBridgeView({
   };
 
   const renderFontTierBadge = (font: AdobeDocumentFont) => {
-    if (font.active) {
+    if (font.status === "system") {
       return (
-        <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold whitespace-nowrap">
-          {isRtl ? "مفعل بالرام ✓" : "Active in RAM ✓"}
+        <span
+          data-testid="adobe-badge-system"
+          className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-400 border border-teal-500/30 text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1"
+        >
+          <Monitor className="w-2.5 h-2.5 shrink-0" />
+          <span>{isRtl ? "مثبت بالنظام ✓" : "Installed on System ✓"}</span>
         </span>
       );
     }
-    if (font.status === "system") {
+    if (Boolean(font.inRam ?? font.active)) {
       return (
-        <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1">
-          <Monitor className="w-2.5 h-2.5 shrink-0" />
-          <span>{isRtl ? "مثبت بالنظام" : "System Installed"}</span>
+        <span
+          data-testid="adobe-badge-ram"
+          className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold whitespace-nowrap"
+        >
+          {isRtl ? "مفعل بالرام ✓" : "Active in RAM ✓"}
         </span>
       );
     }
@@ -701,10 +738,10 @@ export default function AdobeBridgeView({
     >
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Header & Status Card */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between pb-5 border-b border-[var(--color-border)] gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between pb-5 border-b border-[var(--color-border)] gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-              <h1 className="text-xl sm:text-2xl font-bold text-[var(--color-text-header)] truncate">
+              <h1 className="text-xl sm:text-2xl font-bold text-[var(--color-text-header)] leading-tight">
                 {t.adobeBridgeTitle ||
                   (isRtl ? "جسر أدوبي الفوري" : "Adobe CC Real-Time Bridge")}
               </h1>
@@ -966,8 +1003,11 @@ export default function AdobeBridgeView({
                             {filteredFonts.map((font, fIdx) => {
                               const fontKey = `${doc.id}::${font.name}`;
                               const isFontBusy = activatingFontKey === fontKey;
+                              const isRamActive =
+                                font.status !== "system" &&
+                                Boolean(font.inRam ?? font.active);
                               const canActivateSingle =
-                                !font.active &&
+                                !isRamActive &&
                                 (font.status === "local" ||
                                   font.status === "google");
 

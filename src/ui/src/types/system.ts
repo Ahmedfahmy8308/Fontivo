@@ -64,6 +64,8 @@ export interface EssentialDesignerCategory {
   estimatedFonts: number;
   installedFamiliesCount: number;
   installedFontsCount: number;
+  localOnlyFamiliesCount?: number;
+  googleDownloadFamiliesCount?: number;
   families: EssentialDesignerFamilyItem[];
 }
 
@@ -75,6 +77,9 @@ export interface EssentialDesignerCatalogResponse {
   essentialTargetCount: number;
   localReadyCount: number;
   totalCatalogFamilies: number;
+  installedFamiliesCount?: number;
+  localOnlyFamiliesCount?: number;
+  googleDownloadFamiliesCount?: number;
   categories: EssentialDesignerCategory[];
 }
 
@@ -95,10 +100,16 @@ export interface SystemHealth {
 }
 
 export interface WindowsFont {
+  id?: string;
   name: string;
+  family?: string;
   path?: string;
   file?: string;
   format?: string;
+  hive?: string;
+  isSystemCore?: boolean;
+  isEssentialCreative?: boolean;
+  pendingRebootDelete?: boolean;
   [key: string]: unknown;
 }
 

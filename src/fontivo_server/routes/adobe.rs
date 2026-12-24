@@ -65,6 +65,8 @@ pub struct ResolvedAdobeFont {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub google_family: Option<String>,
     pub active: bool,
+    #[serde(default)]
+    pub in_ram: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -76,6 +78,8 @@ pub struct AdobeFontCounts {
     pub google: usize,
     pub missing: usize,
     pub active: usize,
+    #[serde(default)]
+    pub in_ram: usize,
 }
 
 /// Normalizes a font or family name into an alphanumeric lowercase comparison key.
@@ -375,6 +379,7 @@ pub fn resolve_fonts_four_tier(
                 font_id: Some(sys_font.id),
                 google_family: None,
                 active: true,
+                in_ram: false,
             });
             continue;
         }
@@ -390,6 +395,7 @@ pub fn resolve_fonts_four_tier(
             counts.local += 1;
             if is_active {
                 counts.active += 1;
+                counts.in_ram += 1;
             }
             resolved.push(ResolvedAdobeFont {
                 name: raw_name.clone(),
@@ -401,6 +407,7 @@ pub fn resolve_fonts_four_tier(
                     None
                 },
                 active: is_active,
+                in_ram: is_active,
             });
             continue;
         }
@@ -417,6 +424,7 @@ pub fn resolve_fonts_four_tier(
                 font_id: None,
                 google_family: Some(gf_family.clone()),
                 active: false,
+                in_ram: false,
             });
             continue;
         }
@@ -429,6 +437,7 @@ pub fn resolve_fonts_four_tier(
             font_id: None,
             google_family: None,
             active: false,
+            in_ram: false,
         });
     }
 
@@ -469,12 +478,23 @@ fn build_design_inspection_result(
         if AdobeScanner::is_internal_adobe_non_font(&name) {
             continue;
         }
-        let match_font = st.fonts.iter().find(|f| {
-            if !f.is_local && f.source != "system" && !Path::new(&f.path).exists() {
-                return false;
-            }
-            matches_design_font(&name, f)
-        });
+        // Prioritize Windows system fonts first (matches resolve_fonts_four_tier Tier 1)
+        let match_font = st
+            .fonts
+            .iter()
+            .filter(|f| f.source == "system")
+            .find(|f| matches_design_font(&name, f))
+            .or_else(|| {
+                st.fonts.iter().find(|f| {
+                    if f.source == "system" {
+                        return false;
+                    }
+                    if !f.is_local && !Path::new(&f.path).exists() {
+                        return false;
+                    }
+                    matches_design_font(&name, f)
+                })
+            });
 
         if let Some(f) = match_font {
             if f.is_active || f.source == "system" {
@@ -1546,28 +1566,79 @@ mod tests {
         assert_eq!(counts.google, 2);
         assert_eq!(counts.missing, 1);
         assert_eq!(counts.active, 1);
+        assert_eq!(counts.in_ram, 0);
 
         assert_eq!(resolved[0].status, "system");
         assert_eq!(resolved[0].font_id, Some(1));
         assert!(resolved[0].active);
+        assert!(
+            !resolved[0].in_ram,
+            "Windows system font must NEVER report in_ram = true"
+        );
 
         assert_eq!(resolved[1].status, "local");
         assert_eq!(resolved[1].font_id, Some(2));
         assert!(!resolved[1].active);
+        assert!(!resolved[1].in_ram);
 
         assert_eq!(resolved[2].status, "google");
         assert_eq!(resolved[2].google_family.as_deref(), Some("Cairo"));
         assert!(!resolved[2].active);
+        assert!(!resolved[2].in_ram);
 
         assert_eq!(resolved[3].status, "google");
         assert_eq!(
             resolved[3].google_family.as_deref(),
             Some("IBM Plex Sans Arabic")
         );
+        assert!(!resolved[3].in_ram);
 
         assert_eq!(resolved[4].status, "missing");
         assert_eq!(resolved[4].font_id, None);
         assert_eq!(resolved[4].google_family, None);
+        assert!(!resolved[4].in_ram);
+
+        // Verify Gabriola (Windows system font) vs genuinely RAM-activated local font
+        st.fonts.push(make_font(
+            3,
+            "Gabriola",
+            "Gabriola",
+            "system",
+            true,
+            false,
+        ));
+        st.fonts.push(make_font(
+            4,
+            "Ram Active Studio",
+            "RamActiveStudio-Regular",
+            "local",
+            true,
+            true,
+        ));
+        st.active_font_ids.insert(4);
+        let (res2, counts2) = resolve_fonts_four_tier(
+            &[
+                "Gabriola".to_string(),
+                "RamActiveStudio-Regular".to_string(),
+            ],
+            &st,
+            &gmap,
+        );
+        assert_eq!(counts2.system, 1);
+        assert_eq!(counts2.local, 1);
+        assert_eq!(counts2.active, 2);
+        assert_eq!(counts2.in_ram, 1);
+        assert_eq!(res2[0].status, "system");
+        assert!(!res2[0].in_ram);
+        assert_eq!(res2[1].status, "local");
+        assert!(res2[1].active);
+        assert!(res2[1].in_ram);
+        let json_gab = serde_json::to_value(&res2[0]).unwrap();
+        assert_eq!(json_gab["status"], "system");
+        assert_eq!(json_gab["inRam"], false);
+        let json_ram = serde_json::to_value(&res2[1]).unwrap();
+        assert_eq!(json_ram["status"], "local");
+        assert_eq!(json_ram["inRam"], true);
     }
 
     #[test]

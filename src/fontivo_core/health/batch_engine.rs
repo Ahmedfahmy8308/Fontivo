@@ -48,6 +48,13 @@ pub struct BatchUninstallSpec {
     pub include_user: bool,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedFamilyEntry {
+    pub family: String,
+    pub reason: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchJobProgress {
@@ -74,6 +81,18 @@ pub struct BatchJobProgress {
     pub backup_id: Option<String>,
     pub started_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_index: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_total: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_ready_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub already_installed_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_families: Option<Vec<FailedFamilyEntry>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -165,6 +184,12 @@ pub fn create_batch_job_for_owner(
         backup_id: None,
         started_at: now,
         updated_at: now,
+        step_index: None,
+        step_total: None,
+        local_ready_count: None,
+        downloaded_count: None,
+        already_installed_count: None,
+        failed_families: None,
     };
 
     {
@@ -581,6 +606,12 @@ where
         backup_id: None,
         started_at: started_ts,
         updated_at: started_ts,
+        step_index: None,
+        step_total: None,
+        local_ready_count: None,
+        downloaded_count: None,
+        already_installed_count: None,
+        failed_families: None,
     };
     on_progress(&prog);
 
@@ -1173,6 +1204,12 @@ where
         backup_id: None,
         started_at: started_ts,
         updated_at: started_ts,
+        step_index: None,
+        step_total: None,
+        local_ready_count: None,
+        downloaded_count: None,
+        already_installed_count: None,
+        failed_families: None,
     };
     on_progress(&prog);
 

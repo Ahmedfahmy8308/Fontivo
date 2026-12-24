@@ -3,6 +3,7 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 import "../setup";
 import WindowsFontsView, {
+  classifyWindowsFont,
   normalizeEssentialDesignerCatalog,
   buildEssentialInstallPayload,
 } from "../../src/components/views/WindowsFontsView";
@@ -201,7 +202,7 @@ describe("WindowsFontsView Component & Logic Tests", () => {
     expect(html).toContain("صلاحيات النظام (UAC)");
   });
 
-  it("normalizes and renders Essential Designer 800 categories, ~1,000 workstation progress, and 1-click install trigger", () => {
+  it("keeps Essential Designer panel OUT of main page body and places it as 4th option inside Restore & Manage modal with configurator, breakdown pills, and backend isEssentialCreative classification", () => {
     const sampleCatalog = normalizeEssentialDesignerCatalog({
       success: true,
       targetTotalFonts: 1000,
@@ -210,6 +211,9 @@ describe("WindowsFontsView Component & Logic Tests", () => {
       essentialTargetCount: 800,
       localReadyCount: 420,
       totalCatalogFamilies: 135,
+      installedFamiliesCount: 38,
+      localOnlyFamiliesCount: 64,
+      googleDownloadFamiliesCount: 33,
       categories: [
         {
           id: "ui_ux",
@@ -221,9 +225,12 @@ describe("WindowsFontsView Component & Logic Tests", () => {
           estimatedFonts: 180,
           installedFamiliesCount: 12,
           installedFontsCount: 64,
+          localOnlyFamiliesCount: 14,
+          googleDownloadFamiliesCount: 4,
           families: [
             { name: "Inter", installed: true, localAvailable: true },
             { name: "DM Sans", installed: false, localAvailable: true },
+            { name: "Geist", installed: false, localAvailable: false },
           ],
         },
         {
@@ -234,7 +241,11 @@ describe("WindowsFontsView Component & Logic Tests", () => {
           estimatedFonts: 240,
           installedFamiliesCount: 10,
           installedFontsCount: 55,
-          families: [{ name: "Montserrat", installed: true, localAvailable: true }],
+          localOnlyFamiliesCount: 20,
+          googleDownloadFamiliesCount: 10,
+          families: [
+            { name: "Montserrat", installed: true, localAvailable: true },
+          ],
         },
         {
           id: "motion_video",
@@ -244,7 +255,11 @@ describe("WindowsFontsView Component & Logic Tests", () => {
           estimatedFonts: 140,
           installedFamiliesCount: 5,
           installedFontsCount: 25,
-          families: [{ name: "Bebas Neue", installed: false, localAvailable: true }],
+          localOnlyFamiliesCount: 12,
+          googleDownloadFamiliesCount: 8,
+          families: [
+            { name: "Bebas Neue", installed: false, localAvailable: true },
+          ],
         },
         {
           id: "arabic_essential",
@@ -254,6 +269,8 @@ describe("WindowsFontsView Component & Logic Tests", () => {
           estimatedFonts: 180,
           installedFamiliesCount: 8,
           installedFontsCount: 48,
+          localOnlyFamiliesCount: 14,
+          googleDownloadFamiliesCount: 8,
           families: [{ name: "Cairo", installed: true, localAvailable: true }],
         },
         {
@@ -264,13 +281,20 @@ describe("WindowsFontsView Component & Logic Tests", () => {
           estimatedFonts: 60,
           installedFamiliesCount: 3,
           installedFontsCount: 18,
-          families: [{ name: "JetBrains Mono", installed: true, localAvailable: true }],
+          localOnlyFamiliesCount: 4,
+          googleDownloadFamiliesCount: 3,
+          families: [
+            { name: "JetBrains Mono", installed: true, localAvailable: true },
+          ],
         },
       ],
     });
 
     expect(sampleCatalog).not.toBeNull();
     expect(sampleCatalog?.categories).toHaveLength(5);
+    expect(sampleCatalog?.installedFamiliesCount).toBe(38);
+    expect(sampleCatalog?.localOnlyFamiliesCount).toBe(64);
+    expect(sampleCatalog?.googleDownloadFamiliesCount).toBe(33);
 
     const payload = buildEssentialInstallPayload({
       scope: "system",
@@ -282,7 +306,8 @@ describe("WindowsFontsView Component & Logic Tests", () => {
       async: true,
     });
 
-    const htmlAr = renderToString(
+    // 1. Default main page body MUST NOT contain Essential Designer panel
+    const mainPageHtml = renderToString(
       React.createElement(WindowsFontsView, {
         onRefreshStats: () => {},
         t: {},
@@ -290,50 +315,189 @@ describe("WindowsFontsView Component & Logic Tests", () => {
         initialEssentialCatalog: sampleCatalog,
       }),
     );
+    expect(mainPageHtml).not.toContain('data-testid="essential-designer-panel"');
+    expect(mainPageHtml).not.toContain(
+      'data-testid="essential-designer-modal-view"',
+    );
+    expect(mainPageHtml).toContain("استعادة وإدارة الخطوط");
 
-    expect(htmlAr).toContain('data-testid="essential-designer-panel"');
-    expect(htmlAr).toContain("حزمة المصمم الأساسية (~800 خط)");
-    expect(htmlAr).toContain('data-testid="essential-category-ui_ux"');
-    expect(htmlAr).toContain('data-testid="essential-category-graphic_branding"');
-    expect(htmlAr).toContain('data-testid="essential-category-motion_video"');
-    expect(htmlAr).toContain('data-testid="essential-category-arabic_essential"');
-    expect(htmlAr).toContain('data-testid="essential-category-monospace_dev"');
-    expect(htmlAr).toContain("واجهات المستخدم وتطوير الويب");
-    expect(htmlAr).toContain("الخطوط العربية الأساسية للتصميم");
-    expect(htmlAr).toContain('data-testid="install-essential-designer-btn"');
-    expect(htmlAr).toContain("تثبيت خطوط التصميم الأساسية (~800 خط)");
-    expect(htmlAr).toContain("النظام بالكامل (C:\\Windows\\Fonts)");
+    // 2. Backend isEssentialCreative: true classifies font into Essential Design filter
+    const classifiedCustom = classifyWindowsFont({
+      id: "custom-backend-1",
+      name: "SpecialStudioDisplay-Regular",
+      family: "Special Studio Display",
+      path: "C:\\Windows\\Fonts\\special.ttf",
+      isSystemCore: false,
+      isEssentialCreative: true,
+    });
+    expect(classifiedCustom.isCreative).toBe(true);
+    expect(classifiedCustom.isEssentialCreative).toBe(true);
 
-    const htmlEn = renderToString(
+    const stripComments = (html: string) => html.replace(/<!--\s*-->/g, "");
+
+    const viewWithBackendFonts = stripComments(
+      renderToString(
+        React.createElement(WindowsFontsView, {
+          onRefreshStats: () => {},
+          t: {},
+          isRtl: true,
+          initialFonts: [
+            {
+              id: "f-core",
+              name: "Segoe UI",
+              family: "Segoe UI",
+              isSystemCore: true,
+              isEssentialCreative: false,
+            },
+            {
+              id: "f-ess",
+              name: "BrandNewBackendCreative",
+              family: "BrandNewBackendCreative",
+              isSystemCore: false,
+              isEssentialCreative: true,
+            },
+            {
+              id: "f-ext",
+              name: "RandomUserFont",
+              family: "RandomUserFont",
+              isSystemCore: false,
+              isEssentialCreative: false,
+            },
+          ],
+        }),
+      ),
+    );
+    expect(viewWithBackendFonts).toContain('data-testid="win-filter-creative"');
+    expect(viewWithBackendFonts).toContain("خطوط التصميم الأساسية (1)");
+    expect(viewWithBackendFonts).toContain("خطوط خارجية أخرى (1)");
+
+    // 3. Restore & Manage modal (options view) renders 4-option 2x2 grid with Essential Designer 4th option
+    const modalOptionsHtmlAr = stripComments(
+      renderToString(
+        React.createElement(WindowsFontsView, {
+          onRefreshStats: () => {},
+          t: {},
+          isRtl: true,
+          initialEssentialCatalog: sampleCatalog,
+          initialShowRestoreModal: true,
+          initialRestoreModalView: "options",
+        }),
+      ),
+    );
+    expect(modalOptionsHtmlAr).toContain(
+      'data-testid="restore-modal-options-grid"',
+    );
+    expect(modalOptionsHtmlAr).toContain("md:grid-cols-2");
+    expect(modalOptionsHtmlAr).toContain("تنظيف خطوط المستخدم فقط");
+    expect(modalOptionsHtmlAr).toContain("استعادة خطوط ويندوز الأصلية فقط");
+    expect(modalOptionsHtmlAr).toContain("استعادة مع الإبقاء على خطوط التصميم");
+    expect(modalOptionsHtmlAr).toContain(
+      'data-testid="restore-option-essential-designer"',
+    );
+    expect(modalOptionsHtmlAr).toContain("تثبيت حزمة المصمم الأساسية (~800 خط)");
+    expect(modalOptionsHtmlAr).toContain("402 / 1,000");
+    expect(modalOptionsHtmlAr).toContain(
+      'data-testid="open-essential-configurator-btn"',
+    );
+    expect(modalOptionsHtmlAr).toContain("تخصيص وتثبيت الحزمة");
+
+    // 4. Essential Designer Setup View inside modal renders Back button, pre-install breakdown pills, 5 categories & install trigger
+    const modalEssentialHtmlAr = renderToString(
+      React.createElement(WindowsFontsView, {
+        onRefreshStats: () => {},
+        t: {},
+        isRtl: true,
+        initialEssentialCatalog: sampleCatalog,
+        initialShowRestoreModal: true,
+        initialRestoreModalView: "essential_designer",
+      }),
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-designer-modal-view"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-back-to-options-btn"',
+    );
+    expect(modalEssentialHtmlAr).toContain("← العودة لخيارات الإدارة");
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-preinstall-breakdown"',
+    );
+    expect(modalEssentialHtmlAr).toContain("مثبت بالفعل (38 عائلة)");
+    expect(modalEssentialHtmlAr).toContain(
+      "جاهز من مكتبة Fontivo المحلية (64 عائلة / 420 خط)",
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      "سيتم تنزيلها من Google Fonts (33 عائلة)",
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-category-ui_ux"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-category-graphic_branding"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-category-motion_video"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-category-arabic_essential"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="essential-category-monospace_dev"',
+    );
+    expect(modalEssentialHtmlAr).toContain(
+      'data-testid="install-essential-designer-btn"',
+    );
+    expect(modalEssentialHtmlAr).toContain("ابدأ التثبيت الآن (~800 خط)");
+    expect(modalEssentialHtmlAr).toContain(
+      "النظام بالكامل (C:\\Windows\\Fonts)",
+    );
+
+    const modalEssentialHtmlEn = renderToString(
       React.createElement(WindowsFontsView, {
         onRefreshStats: () => {},
         t: {},
         isRtl: false,
         initialEssentialCatalog: sampleCatalog,
+        initialShowRestoreModal: true,
+        initialRestoreModalView: "essential_designer",
       }),
     );
-    expect(htmlEn).toContain("Essential Designer 800");
-    expect(htmlEn).toContain("UI/UX &amp; Frontend");
-    expect(htmlEn).toContain("Install Essential Designer Fonts (~800)");
+    expect(modalEssentialHtmlEn).toContain("← Back to Management Options");
+    expect(modalEssentialHtmlEn).toContain("Already Installed (38 families)");
+    expect(modalEssentialHtmlEn).toContain(
+      "Ready from Local Fontivo Library (64 families / 420 fonts)",
+    );
+    expect(modalEssentialHtmlEn).toContain(
+      "Will Download from Google Fonts (33 families)",
+    );
+    expect(modalEssentialHtmlEn).toContain("UI/UX &amp; Frontend");
+    expect(modalEssentialHtmlEn).toContain("Start Installing Now (~800 fonts)");
+  });
 
-    // Verify BatchJobProgressCard supports install_essential_designer downloading phase
-    const jobHtml = renderToString(
+  it("renders multi-step live progress and post-install failedFamilies report in BatchJobProgressCard", () => {
+    // 1. Live multi-step progress during Google Fonts download phase
+    const liveHtmlAr = renderToString(
       React.createElement(BatchJobProgressCard, {
         isRtl: true,
         onCancel: () => {},
         job: {
-          jobId: "batch-essential-1",
+          jobId: "batch-essential-live",
           kind: "install_essential_designer",
           scope: "system",
           status: "running",
           phase: "downloading",
-          total: 800,
-          processed: 200,
-          succeeded: 195,
-          skipped: 5,
+          stepIndex: 2,
+          stepTotal: 3,
+          localReadyCount: 410,
+          downloadedCount: 85,
+          alreadyInstalledCount: 28,
+          total: 33,
+          processed: 14,
+          succeeded: 14,
+          skipped: 0,
           failed: 0,
           scheduledReboot: 0,
-          percent: 25,
+          percent: 42,
           fontsPerSec: 120,
           etaSeconds: 5,
           elapsedSeconds: 1.7,
@@ -346,7 +510,66 @@ describe("WindowsFontsView Component & Logic Tests", () => {
         },
       }),
     );
-    expect(jobHtml).toContain("تثبيت حزمة المصمم الأساسية (~800 خط)");
-    expect(jobHtml).toContain("جاري تنزيل عائلات التصميم المفقودة بالتوازي...");
+    expect(liveHtmlAr).toContain('data-testid="essential-job-steps"');
+    expect(liveHtmlAr).toContain("1. فحص المكتبة المحلية");
+    expect(liveHtmlAr).toContain("2. تنزيل من Google Fonts");
+    expect(liveHtmlAr).toContain("3. التثبيت في ويندوز");
+    expect(liveHtmlAr).toContain("IBM Plex Sans Arabic");
+    expect(liveHtmlAr).toContain('data-testid="essential-source-counters"');
+    expect(liveHtmlAr).toContain("من المكتبة المحلية:");
+    expect(liveHtmlAr).toContain("من Google Fonts:");
+    expect(liveHtmlAr).toContain("مثبت مسبقاً:");
+
+    // 2. Post-install summary report with explicit failedFamilies warning list
+    const doneHtmlAr = renderToString(
+      React.createElement(BatchJobProgressCard, {
+        isRtl: true,
+        onDismiss: () => {},
+        job: {
+          jobId: "batch-essential-done",
+          kind: "install_essential_designer",
+          scope: "system",
+          status: "completed",
+          phase: "done",
+          stepIndex: 3,
+          stepTotal: 3,
+          localReadyCount: 410,
+          downloadedCount: 190,
+          alreadyInstalledCount: 28,
+          failedFamilies: [
+            {
+              family: "ExampleMissingFont",
+              reason: "Download failed or no valid font files returned",
+            },
+          ],
+          total: 600,
+          processed: 600,
+          succeeded: 598,
+          skipped: 2,
+          failed: 1,
+          scheduledReboot: 0,
+          percent: 100,
+          fontsPerSec: 0,
+          etaSeconds: 0,
+          elapsedSeconds: 8.4,
+          currentFont: "",
+          elevated: true,
+          cancelled: false,
+          message: "Completed",
+          startedAt: 1700000000,
+          updatedAt: 1700000008,
+        },
+      }),
+    );
+    expect(doneHtmlAr).toContain('data-testid="batch-job-post-install-summary"');
+    expect(doneHtmlAr).toContain("ثُبّت محلياً");
+    expect(doneHtmlAr).toContain("نُزّل من Google Fonts");
+    expect(doneHtmlAr).toContain("تم التثبيت بنجاح");
+    expect(doneHtmlAr).toContain("تم تخطيه (مثبت مسبقاً)");
+    expect(doneHtmlAr).toContain('data-testid="batch-job-failed-families"');
+    expect(doneHtmlAr).toContain("ExampleMissingFont");
+    expect(doneHtmlAr).toContain(
+      "Download failed or no valid font files returned",
+    );
   });
 });

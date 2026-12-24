@@ -8,6 +8,7 @@ import AdobeBridgeView, {
   normalizeAdobeBridgeMetadata,
   formatInspectData,
 } from "../../src/components/views/AdobeBridgeView";
+import DesignInspectorModal from "../../src/components/modals/DesignInspectorModal";
 import { isSupportedDesignFile } from "../../src/utils/designDrop";
 
 describe("AdobeBridgeView Component Tests", () => {
@@ -303,5 +304,132 @@ describe("AdobeBridgeView Component Tests", () => {
     expect(htmlAr).toContain("دعم ملفات حتى 5 GB (PSD / PSB / AI / INDD)");
     expect(htmlAr).toContain("فحص متوازي لا يعلّق فوتوشوب");
     expect(htmlAr).toContain("القارئ الذكي (Smart Seeker)");
+  });
+
+  it("renders system fonts (e.g. Gabriola with active: true) as مثبت بالنظام ✓ and NEVER مفعل بالرام ✓, while non-system RAM-active fonts render مفعل بالرام ✓", () => {
+    // 1. normalizeAdobeFontEntry preserves inRam=false for system fonts even if active: true
+    const sysEntry = normalizeAdobeFontEntry({
+      name: "Gabriola",
+      status: "system",
+      active: true,
+      inRam: false,
+      fontId: 12,
+    });
+    expect(sysEntry.status).toBe("system");
+    expect(sysEntry.inRam).toBe(false);
+    expect(sysEntry.active).toBe(false);
+
+    // Even when backend omits inRam and sends legacy active: true on system font
+    const legacySysEntry = normalizeAdobeFontEntry({
+      name: "Gabriola",
+      status: "system",
+      active: true,
+    });
+    expect(legacySysEntry.status).toBe("system");
+    expect(legacySysEntry.inRam).toBe(false);
+
+    // 2. Non-system local font genuinely active in RAM
+    const ramEntry = normalizeAdobeFontEntry({
+      name: "Cairo-Bold",
+      status: "local",
+      fontId: 88,
+      active: true,
+      inRam: true,
+    });
+    expect(ramEntry.status).toBe("local");
+    expect(ramEntry.inRam).toBe(true);
+    expect(ramEntry.active).toBe(true);
+
+    // 3. Pending activations must not count system fonts in activeCount
+    const docs = normalizePendingActivations({
+      documents: [
+        {
+          id: "cert-2",
+          documentName: "Members certificate 2.psd",
+          app: "Photoshop",
+          fonts: [
+            { name: "Gabriola", status: "system", active: true, inRam: false },
+          ],
+          counts: { total: 1, system: 1, local: 0, google: 0, missing: 0, active: 1, inRam: 0 },
+        },
+      ],
+    });
+    expect(docs[0].systemCount).toBe(1);
+    expect(docs[0].activeCount).toBe(0);
+
+    // 4. Rendered badge for system font ONLY (even if raw active: true passed directly!)
+    const systemOnlyHtmlAr = renderToString(
+      React.createElement(AdobeBridgeView, {
+        isRtl: true,
+        initialInspectResult: {
+          success: true,
+          fileName: "Members certificate 2.psd",
+          totalDetected: 1,
+          matchedCount: 0,
+          fonts: [{ name: "Gabriola", status: "system", active: true }],
+        },
+      }),
+    );
+    expect(systemOnlyHtmlAr).toContain("Gabriola");
+    expect(systemOnlyHtmlAr).toContain("مثبت بالنظام ✓");
+    expect(systemOnlyHtmlAr).not.toContain("مفعل بالرام ✓");
+
+    const systemOnlyHtmlEn = renderToString(
+      React.createElement(AdobeBridgeView, {
+        isRtl: false,
+        initialInspectResult: {
+          success: true,
+          fileName: "Members certificate 2.psd",
+          totalDetected: 1,
+          matchedCount: 0,
+          fonts: [{ name: "Gabriola", status: "system", active: true }],
+        },
+      }),
+    );
+    expect(systemOnlyHtmlEn).toContain("Installed on System ✓");
+    expect(systemOnlyHtmlEn).not.toContain("Active in RAM ✓");
+
+    // 5. Rendered badge for non-system RAM-active font alongside system font
+    const mixedHtmlAr = renderToString(
+      React.createElement(AdobeBridgeView, {
+        isRtl: true,
+        initialInspectResult: formatInspectData({
+          filePath: "C:\\Designs\\mixed.psd",
+          resolvedFonts: [
+            { name: "Gabriola", status: "system", active: true, inRam: false },
+            { name: "Cairo-Bold", status: "local", fontId: 88, active: true, inRam: true },
+          ],
+        }),
+      }),
+    );
+    expect(mixedHtmlAr).toContain("مثبت بالنظام ✓");
+    expect(mixedHtmlAr).toContain("مفعل بالرام ✓");
+
+    // 6. DesignInspectorModal follows the exact same system vs RAM-active purity
+    const modalHtmlAr = renderToString(
+      React.createElement(DesignInspectorModal, {
+        isOpen: true,
+        onClose: () => {},
+        isRtl: true,
+        initialInspectResult: {
+          success: true,
+          fileName: "Members certificate 2.psd",
+          fonts: [
+            {
+              name: "Gabriola",
+              status: "system",
+              available: true,
+              isActive: true,
+              inRam: false,
+              id: 12,
+            },
+          ],
+        },
+      }),
+    );
+    expect(modalHtmlAr).toContain("Gabriola");
+    expect(modalHtmlAr).toContain("مثبت بالنظام ✓");
+    expect(modalHtmlAr).not.toContain("مفعل بالرام ✓");
+    expect(modalHtmlAr).toMatch(/data-testid="modal-ram-active-count"[^>]*>0</);
   });
 });

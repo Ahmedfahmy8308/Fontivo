@@ -779,18 +779,21 @@ export default function SystemHealthView({
   const webviewRamMb = Math.round(ramData.webviewRamMb ?? 0);
   const isLiveRealTime = autoRefresh && ramData.isRealTime !== false;
 
+  const hasMultiGpu = detectedGpus.length > 1;
+
   return (
     <div
       className="flex-1 flex flex-col overflow-hidden bg-[var(--color-back-main)] text-[var(--color-text-main)] select-none"
       dir={isRtl ? "rtl" : "ltr"}
     >
-      {/* 1. Unified Header & Live Streaming Telemetry Cards */}
-      <div className="p-4 sm:p-6 border-b border-[var(--color-border)] bg-[var(--color-back-header)]/50 shrink-0 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="min-w-0">
+      {/* 1. Unified Stacked Responsive Header & Live Streaming Telemetry Cards */}
+      <div className="p-4 sm:p-5 border-b border-[var(--color-border)] bg-[var(--color-back-header)]/50 shrink-0 space-y-3.5">
+        <div className="flex flex-col gap-3">
+          {/* Row 1: Full-width Title + Timestamp + Subtitle */}
+          <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Activity className="w-5 h-5 text-[var(--color-action)] shrink-0" />
-              <h1 className="text-lg sm:text-xl font-black text-[var(--color-text-header)] tracking-tight truncate">
+              <h1 className="text-lg sm:text-xl font-black text-[var(--color-text-header)] tracking-tight leading-tight">
                 {isRtl
                   ? "صحة النظام ومراقبة الموارد والرام"
                   : "System Health, CPU & RAM Monitor"}
@@ -806,14 +809,15 @@ export default function SystemHealthView({
                 </span>
               )}
             </div>
-            <p className="text-xs text-[var(--color-text-muted)] mt-1">
+            <p className="text-xs text-[var(--color-text-muted)] leading-relaxed max-w-4xl">
               {isRtl
                 ? "مراقبة حية فورية لذاكرة النظام الفعلية والمعالج وكرت الشاشة وأعلى 5 عمليات، مع إدارة خطوط الرام وصيانة ريجستري وكاش ويندوز."
                 : "Live hardware telemetry for physical RAM, CPU, GPU, and Top 5 processes paired with Fontivo RAM fonts & Windows registry maintenance."}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Row 2: Clean Wrapping Actions Strip */}
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setAutoRefresh(!autoRefresh)}
               data-testid="ram-live-toggle"
@@ -894,13 +898,22 @@ export default function SystemHealthView({
           </div>
         </div>
 
-        {/* 4 Full Telemetry Cards: System RAM, CPU & Cores/Model, GPU/VRAM, Fontivo Process RAM */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        {/* Top KPI Telemetry Cards: 3-column (RAM, CPU, Fontivo) when 2+ GPUs; 4-column (RAM, CPU, single GPU, Fontivo) when <= 1 GPU */}
+        <div
+          data-testid="telemetry-kpi-grid"
+          className={
+            hasMultiGpu
+              ? "grid grid-cols-1 md:grid-cols-3 gap-3.5"
+              : "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5"
+          }
+        >
           {/* Card 1: System RAM */}
-          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between">
-              <span>{isRtl ? "ذاكرة النظام الفعلية" : "System RAM"}</span>
-              <HardDrive className="w-3.5 h-3.5 text-[var(--color-action)]" />
+          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between min-w-0">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
+              <span className="truncate">
+                {isRtl ? "ذاكرة النظام الفعلية" : "System RAM"}
+              </span>
+              <HardDrive className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <div
@@ -910,7 +923,7 @@ export default function SystemHealthView({
                 {hasLoadedTelemetry ? `${ramData.systemPercent ?? 0}%` : "—"}
               </div>
               <div
-                className="text-[11px] font-mono tabular-nums text-[var(--color-text-muted)]"
+                className="text-[11px] font-mono tabular-nums text-[var(--color-text-muted)] whitespace-nowrap"
                 data-testid="system-ram-gb"
                 dir="ltr"
               >
@@ -927,7 +940,7 @@ export default function SystemHealthView({
                 style={{ width: `${ramData.systemPercent || 0}%` }}
               />
             </div>
-            <div className="text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] flex items-center justify-between">
+            <div className="text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] flex flex-wrap items-center justify-between gap-1">
               <span>{isRtl ? "المتاح:" : "Available:"}</span>
               <span dir="ltr">
                 {hasLoadedTelemetry
@@ -938,16 +951,21 @@ export default function SystemHealthView({
           </div>
 
           {/* Card 2: CPU Usage, Cores & Model */}
-          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between">
-              <span>{isRtl ? "المعالج والأنوية" : "CPU Usage & Cores"}</span>
-              <Cpu className="w-3.5 h-3.5 text-[#B7A1D9]" />
+          <div className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between min-w-0">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
+              <span className="truncate">
+                {isRtl ? "المعالج والأنوية" : "CPU Usage & Cores"}
+              </span>
+              <Cpu className="w-3.5 h-3.5 text-[#B7A1D9] shrink-0" />
             </div>
-            <div className="flex items-baseline justify-between">
-              <div className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]">
+            <div className="flex items-baseline justify-between gap-2">
+              <div
+                className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]"
+                dir="ltr"
+              >
                 {hasLoadedTelemetry ? `${ramData.cpuPercent ?? 0}%` : "—"}
               </div>
-              <div className="text-[11px] font-mono tabular-nums text-[#B7A1D9] font-bold">
+              <div className="text-[11px] font-mono tabular-nums text-[#B7A1D9] font-bold whitespace-nowrap">
                 {ramData.cpuCores
                   ? `${ramData.cpuCores} ${isRtl ? "أنوية" : "Cores"}`
                   : "—"}
@@ -968,86 +986,90 @@ export default function SystemHealthView({
             </div>
           </div>
 
-          {/* Card 3: GPU / VRAM */}
-          <div
-            data-testid="gpu-telemetry-card"
-            className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between"
-          >
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
-              <span className="truncate">
-                {isRtl ? "معالج الرسوميات" : "GPU / VRAM Usage"}
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {detectedGpus.length > 1 ? (
-                  <span
-                    data-testid="multi-gpu-count-badge"
-                    className="px-1.5 py-0.5 rounded bg-[var(--color-action)]/15 text-[var(--color-action)] font-mono text-[9px] font-bold whitespace-nowrap"
-                  >
-                    <bdi dir="ltr">{detectedGpus.length}</bdi>{" "}
-                    {isRtl ? "كروت شاشة" : "GPUs"}
-                  </span>
-                ) : primaryGpu ? (
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap ${
-                      primaryGpu.isDiscrete
-                        ? "bg-emerald-500/15 text-emerald-400"
-                        : "bg-[#B7A1D9]/15 text-[#B7A1D9]"
-                    }`}
-                  >
-                    {primaryGpu.isDiscrete
-                      ? isRtl
-                        ? "منفصل"
-                        : "Discrete"
-                      : isRtl
-                        ? "مدمج"
-                        : "Integrated"}
+          {/* Card 3 (Single GPU ONLY): Rendered here ONLY when <= 1 GPU is detected to prevent duplicate GPU cards */}
+          {!hasMultiGpu && (
+            <div
+              data-testid="gpu-telemetry-card"
+              className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between min-w-0"
+            >
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
+                <span className="truncate">
+                  {isRtl ? "معالج الرسوميات" : "GPU / VRAM Usage"}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {primaryGpu && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap ${
+                        primaryGpu.isDiscrete
+                          ? "bg-emerald-500/15 text-emerald-400"
+                          : "bg-[#B7A1D9]/15 text-[#B7A1D9]"
+                      }`}
+                    >
+                      {primaryGpu.isDiscrete
+                        ? isRtl
+                          ? "منفصل"
+                          : "Discrete"
+                        : isRtl
+                          ? "مدمج"
+                          : "Integrated"}
+                    </span>
+                  )}
+                  <Monitor className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <div
+                  className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]"
+                  dir="ltr"
+                >
+                  {hasLoadedTelemetry
+                    ? `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`
+                    : "—"}
+                </div>
+                <div
+                  className="text-[11px] font-mono tabular-nums text-[var(--color-text-muted)] whitespace-nowrap"
+                  dir="ltr"
+                >
+                  {(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0) > 0
+                    ? `${Math.round(primaryGpu?.vramUsedMb ?? ramData.vramUsedMb ?? 0).toLocaleString()} / ${Math.round(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0).toLocaleString()} MB`
+                    : isRtl
+                      ? "تسريع رسومي"
+                      : "DirectWrite"}
+                </div>
+              </div>
+              <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[var(--color-action)] transition-all duration-500"
+                  style={{
+                    width: `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`,
+                  }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--color-text-muted)] min-w-0">
+                <span
+                  className="truncate"
+                  title={primaryGpu?.name || ramData.gpuName}
+                >
+                  {primaryGpu?.name ||
+                    ramData.gpuName ||
+                    (isRtl ? "مسرّع الرسوميات" : "Hardware Rasterizer")}
+                </span>
+                {primaryGpu?.sharedVramMb && primaryGpu.sharedVramMb > 0 ? (
+                  <span className="font-mono tabular-nums whitespace-nowrap text-[var(--color-text-dim)]">
+                    {isRtl ? "ذاكرة مشتركة:" : "Shared:"}{" "}
+                    <bdi dir="ltr">
+                      {`${primaryGpu.sharedVramMb.toLocaleString()} MB`}
+                    </bdi>
                   </span>
                 ) : null}
-                <Monitor className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
               </div>
             </div>
-            <div className="flex items-baseline justify-between gap-2">
-              <div
-                className="text-xl font-black font-mono tabular-nums text-[var(--color-text-header)]"
-                dir="ltr"
-              >
-                {hasLoadedTelemetry
-                  ? `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`
-                  : "—"}
-              </div>
-              <div
-                className="text-[11px] font-mono tabular-nums text-[var(--color-text-muted)]"
-                dir="ltr"
-              >
-                {(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0) > 0
-                  ? `${Math.round(primaryGpu?.vramUsedMb ?? ramData.vramUsedMb ?? 0).toLocaleString()} / ${Math.round(primaryGpu?.vramTotalMb ?? ramData.vramTotalMb ?? 0).toLocaleString()} MB`
-                  : isRtl
-                    ? "تسريع رسومي"
-                    : "DirectWrite"}
-              </div>
-            </div>
-            <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[var(--color-action)] transition-all duration-500"
-                style={{
-                  width: `${primaryGpu?.usagePercent ?? ramData.gpuPercent ?? 0}%`,
-                }}
-              />
-            </div>
-            <div
-              className="text-[10px] text-[var(--color-text-muted)] truncate"
-              title={primaryGpu?.name || ramData.gpuName}
-            >
-              {primaryGpu?.name ||
-                ramData.gpuName ||
-                (isRtl ? "مسرّع الرسوميات" : "Hardware Rasterizer")}
-            </div>
-          </div>
+          )}
 
-          {/* Card 4: Fontivo Total RAM (Rust Engine + WebView2 UI) */}
+          {/* Fontivo Total RAM Card (Rust Engine + WebView2 UI as non-truncating flex-wrap chips) */}
           <div
             data-testid="fontivo-ram-card"
-            className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-1.5 flex flex-col justify-between"
+            className="p-4 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-2 flex flex-col justify-between min-w-0"
           >
             <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-dim)] flex items-center justify-between gap-2">
               <span className="truncate">
@@ -1071,6 +1093,7 @@ export default function SystemHealthView({
                 <Gauge className="w-3.5 h-3.5 text-[#B7A1D9] shrink-0" />
               </div>
             </div>
+
             <div className="flex items-baseline justify-between gap-2">
               <div
                 className="text-xl font-black font-mono tabular-nums text-[var(--color-action)] whitespace-nowrap"
@@ -1085,32 +1108,48 @@ export default function SystemHealthView({
                 {isRtl ? "خفيف وسريع" : "Lightweight"}
               </span>
             </div>
+
+            {/* Non-truncating Flex-Wrap Chips for Rust Engine & WebView2 UI RAM */}
             <div
               data-testid="fontivo-ram-breakdown"
-              className="text-[10px] font-mono tabular-nums text-[var(--color-text-muted)] truncate"
-              title={
-                isRtl
-                  ? `المحرك (Rust): ${engineRamMb} MB • الواجهة (UI): ${webviewRamMb} MB`
-                  : `Engine: ${engineRamMb} MB • UI: ${webviewRamMb} MB`
-              }
+              className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums"
             >
               {hasLoadedTelemetry ? (
-                isRtl ? (
-                  <>
-                    المحرك (Rust): <bdi dir="ltr">{engineRamMb} MB</bdi> •
-                    الواجهة (UI): <bdi dir="ltr">{webviewRamMb} MB</bdi>
-                  </>
-                ) : (
-                  <span dir="ltr">
-                    Engine: {engineRamMb} MB • UI: {webviewRamMb} MB
+                <>
+                  <span
+                    data-testid="fontivo-engine-ram-chip"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--color-control)] border border-[var(--color-border-subtle)] text-[var(--color-text-muted)] whitespace-nowrap"
+                  >
+                    <span>{isRtl ? "المحرك (Rust):" : "Engine:"}</span>
+                    <bdi
+                      dir="ltr"
+                      className="font-bold text-[var(--color-text-header)]"
+                    >
+                      {`${engineRamMb} MB`}
+                    </bdi>
                   </span>
-                )
-              ) : isRtl ? (
-                "جاري قراءة استهلاك المحرك والواجهة..."
+                  <span
+                    data-testid="fontivo-ui-ram-chip"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--color-control)] border border-[var(--color-border-subtle)] text-[var(--color-text-muted)] whitespace-nowrap"
+                  >
+                    <span>{isRtl ? "الواجهة (UI):" : "UI:"}</span>
+                    <bdi
+                      dir="ltr"
+                      className="font-bold text-[var(--color-text-header)]"
+                    >
+                      {`${webviewRamMb} MB`}
+                    </bdi>
+                  </span>
+                </>
               ) : (
-                "Reading Engine & UI memory..."
+                <span className="text-[var(--color-text-muted)]">
+                  {isRtl
+                    ? "جاري قراءة استهلاك المحرك والواجهة..."
+                    : "Reading Engine & UI memory..."}
+                </span>
               )}
             </div>
+
             <div className="text-[10px] font-mono tabular-nums text-[var(--color-text-dim)] flex items-center justify-between pt-0.5">
               <span>
                 {isRtl ? "مقابض الخطوط:" : "Handles:"}{" "}
@@ -1124,90 +1163,111 @@ export default function SystemHealthView({
           </div>
         </div>
 
-        {/* Dedicated Multi-GPU Strip when 2+ hardware GPUs are detected (e.g. Integrated + Discrete) */}
-        {detectedGpus.length > 1 && (
-          <div
-            data-testid="multi-gpu-strip"
-            className="grid grid-cols-1 md:grid-cols-2 gap-3"
-          >
-            {detectedGpus.map((gpu, idx) => (
-              <div
-                key={`${gpu.luid || gpu.name}-${idx}`}
-                data-testid={`gpu-adapter-card-${idx}`}
-                className="p-3.5 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-2 min-w-0"
-              >
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <Monitor
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        gpu.isDiscrete ? "text-emerald-400" : "text-[#B7A1D9]"
-                      }`}
-                    />
-                    <span
-                      className="text-xs font-bold text-[var(--color-text-header)] truncate"
-                      title={gpu.name}
-                    >
-                      {gpu.name}
-                    </span>
-                  </div>
+        {/* Dedicated Multi-GPU Section when 2+ hardware GPUs are detected (EVERY GPU rendered ONCE) */}
+        {hasMultiGpu && (
+          <div data-testid="multi-gpu-strip" className="space-y-2">
+            <div className="flex items-center gap-2 text-[11px] font-bold text-[var(--color-text-muted)] px-0.5">
+              <Monitor className="w-3.5 h-3.5 text-[var(--color-action)] shrink-0" />
+              <span>
+                {isRtl
+                  ? `معالجات الرسوميات (${detectedGpus.length})`
+                  : `Graphics Adapters (${detectedGpus.length})`}
+              </span>
+            </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
-                        gpu.isDiscrete
-                          ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
-                          : "bg-[#B7A1D9]/12 text-[#B7A1D9] border-[#B7A1D9]/30"
-                      }`}
-                    >
-                      {gpu.isDiscrete
-                        ? isRtl
-                          ? "منفصل"
-                          : "Discrete"
-                        : isRtl
-                          ? "مدمج"
-                          : "Integrated"}
-                    </span>
-                    {gpu.telemetrySource && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {detectedGpus.map((gpu, idx) => (
+                <div
+                  key={`${gpu.luid || gpu.name}-${idx}`}
+                  data-testid={`gpu-adapter-card-${idx}`}
+                  className="p-3.5 rounded-2xl bg-[var(--color-back-card)] border border-[var(--color-border)] space-y-2 min-w-0"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <Monitor
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          gpu.isDiscrete ? "text-emerald-400" : "text-[#B7A1D9]"
+                        }`}
+                      />
                       <span
-                        dir="ltr"
-                        className="px-1.5 py-0.5 rounded bg-[var(--color-control)] border border-[var(--color-border)] text-[9px] font-mono uppercase text-[var(--color-text-dim)] whitespace-nowrap"
+                        className="text-xs font-bold text-[var(--color-text-header)] truncate"
+                        title={gpu.name}
                       >
-                        {gpu.telemetrySource}
+                        {gpu.name}
                       </span>
-                    )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                          gpu.isDiscrete
+                            ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
+                            : "bg-[#B7A1D9]/12 text-[#B7A1D9] border-[#B7A1D9]/30"
+                        }`}
+                      >
+                        {gpu.isDiscrete
+                          ? isRtl
+                            ? "منفصل"
+                            : "Discrete"
+                          : isRtl
+                            ? "مدمج"
+                            : "Integrated"}
+                      </span>
+                      {gpu.telemetrySource && (
+                        <span
+                          dir="ltr"
+                          className="px-1.5 py-0.5 rounded bg-[var(--color-control)] border border-[var(--color-border)] text-[9px] font-mono uppercase text-[var(--color-text-dim)] whitespace-nowrap"
+                        >
+                          {gpu.telemetrySource}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+                    <span
+                      className="text-[var(--color-text-header)] font-bold whitespace-nowrap"
+                      dir="ltr"
+                    >
+                      {gpu.usagePercent}%{" "}
+                      <span className="text-[10px] font-sans font-normal text-[var(--color-text-muted)]">
+                        {isRtl ? "استخدام" : "Load"}
+                      </span>
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[var(--color-text-muted)]">
+                      <span dir="ltr" className="whitespace-nowrap">
+                        {gpu.vramTotalMb > 0
+                          ? `${gpu.vramUsedMb.toLocaleString()} / ${gpu.vramTotalMb.toLocaleString()} MB VRAM`
+                          : `${gpu.vramUsedMb.toLocaleString()} MB VRAM`}
+                      </span>
+                      {gpu.sharedVramMb && gpu.sharedVramMb > 0 ? (
+                        <span
+                          data-testid={`gpu-shared-vram-${idx}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--color-control)] border border-[var(--color-border-subtle)] text-[10px] text-[var(--color-text-muted)] whitespace-nowrap"
+                        >
+                          <span>
+                            {isRtl ? "ذاكرة مشتركة:" : "Shared:"}
+                          </span>
+                          <bdi dir="ltr" className="font-bold text-[var(--color-text-header)]">
+                            {`${gpu.sharedVramMb.toLocaleString()} MB`}
+                          </bdi>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-500 ${
+                        gpu.isDiscrete ? "bg-emerald-400" : "bg-[#B7A1D9]"
+                      }`}
+                      style={{ width: `${gpu.usagePercent}%` }}
+                    />
                   </div>
                 </div>
-
-                <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                  <span
-                    className="text-[var(--color-text-header)] font-bold"
-                    dir="ltr"
-                  >
-                    {gpu.usagePercent}%{" "}
-                    <span className="text-[10px] font-sans font-normal text-[var(--color-text-muted)]">
-                      {isRtl ? "استخدام" : "Load"}
-                    </span>
-                  </span>
-                  <span className="text-[var(--color-text-muted)]" dir="ltr">
-                    {gpu.vramTotalMb > 0
-                      ? `${gpu.vramUsedMb.toLocaleString()} / ${gpu.vramTotalMb.toLocaleString()} MB VRAM`
-                      : `${gpu.vramUsedMb.toLocaleString()} MB VRAM`}
-                    {gpu.sharedVramMb && gpu.sharedVramMb > 0
-                      ? ` · +${gpu.sharedVramMb.toLocaleString()} MB`
-                      : ""}
-                  </span>
-                </div>
-
-                <div className="w-full h-1.5 bg-[var(--color-control)] rounded-full overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-500 ${
-                      gpu.isDiscrete ? "bg-emerald-400" : "bg-[#B7A1D9]"
-                    }`}
-                    style={{ width: `${gpu.usagePercent}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         )}
 
@@ -1241,7 +1301,7 @@ export default function SystemHealthView({
       <main className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left 2 Columns: Top 5 Resource-Consuming Processes */}
-          <div className="lg:col-span-2 bg-[var(--color-back-card)] border border-[var(--color-border)] rounded-2xl overflow-hidden shadow-xs flex flex-col">
+          <div className="lg:col-span-2 bg-[var(--color-back-card)] border border-[var(--color-border)] rounded-2xl overflow-hidden shadow-xs flex flex-col min-w-0">
             <div className="p-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-[var(--color-text-header)] flex items-center gap-2 min-w-0">
@@ -1352,7 +1412,7 @@ export default function SystemHealthView({
           </div>
 
           {/* Right Column: RAM Cache, Handles & Registry Status Breakdown */}
-          <div className="bg-[var(--color-back-card)] border border-[var(--color-border)] rounded-2xl p-5 space-y-4 shadow-xs flex flex-col justify-between">
+          <div className="bg-[var(--color-back-card)] border border-[var(--color-border)] rounded-2xl p-5 space-y-4 shadow-xs flex flex-col justify-between min-w-0">
             <div className="space-y-3.5">
               <div>
                 <h2 className="text-sm font-bold text-[var(--color-text-header)] flex items-center gap-2">
@@ -1522,7 +1582,7 @@ export default function SystemHealthView({
 
         {/* 4. Active Fontivo RAM Fonts List (Excludes Windows OS System Fonts) */}
         <div className="max-w-7xl mx-auto space-y-3">
-          <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)] px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)] px-1">
             <span className="font-bold text-[var(--color-text-header)]">
               {isRtl
                 ? `خطوط Fontivo المفعلة حالياً في الرام (${totalActiveCount})`

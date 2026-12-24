@@ -1,6 +1,11 @@
 import { safeFetchJson } from "./safeFetch";
 import { upsertLiveOperation, OperationCategory } from "./operationsBus";
 
+export interface FailedFamilyEntry {
+  family: string;
+  reason: string;
+}
+
 export interface BatchJobProgress {
   jobId: string;
   kind:
@@ -45,6 +50,68 @@ export interface BatchJobProgress {
   backupId?: string | null;
   startedAt: number;
   updatedAt: number;
+  stepIndex?: number;
+  stepTotal?: number;
+  localReadyCount?: number;
+  downloadedCount?: number;
+  alreadyInstalledCount?: number;
+  failedFamilies?: FailedFamilyEntry[];
+}
+
+export function normalizeBatchJobProgress(raw: any): BatchJobProgress {
+  const rawFailed = raw?.failedFamilies ?? raw?.failed_families;
+  const failedFamilies: FailedFamilyEntry[] | undefined = Array.isArray(rawFailed)
+    ? rawFailed
+        .filter((item: any) => item && typeof item === "object")
+        .map((item: any) => ({
+          family: String(item.family ?? item.name ?? ""),
+          reason: String(item.reason ?? item.error ?? ""),
+        }))
+        .filter((item: FailedFamilyEntry) => item.family.length > 0)
+    : undefined;
+
+  const optNum = (a: unknown, b: unknown): number | undefined => {
+    const val = a ?? b;
+    if (val === undefined || val === null) return undefined;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
+  return {
+    ...(raw as BatchJobProgress),
+    jobId: String(raw?.jobId ?? raw?.job_id ?? ""),
+    kind: String(raw?.kind ?? ""),
+    scope: String(raw?.scope ?? ""),
+    status: String(raw?.status ?? "running"),
+    phase: String(raw?.phase ?? "processing"),
+    total: Number(raw?.total ?? 0),
+    processed: Number(raw?.processed ?? 0),
+    succeeded: Number(raw?.succeeded ?? 0),
+    skipped: Number(raw?.skipped ?? 0),
+    failed: Number(raw?.failed ?? 0),
+    scheduledReboot: Number(raw?.scheduledReboot ?? raw?.scheduled_reboot ?? 0),
+    percent: Number(raw?.percent ?? 0),
+    fontsPerSec: Number(raw?.fontsPerSec ?? raw?.fonts_per_sec ?? 0),
+    etaSeconds: Number(raw?.etaSeconds ?? raw?.eta_seconds ?? 0),
+    elapsedSeconds: Number(raw?.elapsedSeconds ?? raw?.elapsed_seconds ?? 0),
+    currentFont: String(raw?.currentFont ?? raw?.current_font ?? ""),
+    elevated: Boolean(raw?.elevated),
+    cancelled: Boolean(raw?.cancelled),
+    message: String(raw?.message ?? ""),
+    error: raw?.error ?? null,
+    backupId: raw?.backupId ?? raw?.backup_id ?? null,
+    startedAt: Number(raw?.startedAt ?? raw?.started_at ?? 0),
+    updatedAt: Number(raw?.updatedAt ?? raw?.updated_at ?? 0),
+    stepIndex: optNum(raw?.stepIndex, raw?.step_index),
+    stepTotal: optNum(raw?.stepTotal, raw?.step_total),
+    localReadyCount: optNum(raw?.localReadyCount, raw?.local_ready_count),
+    downloadedCount: optNum(raw?.downloadedCount, raw?.downloaded_count),
+    alreadyInstalledCount: optNum(
+      raw?.alreadyInstalledCount,
+      raw?.already_installed_count,
+    ),
+    failedFamilies,
+  };
 }
 
 export function isBatchJobActive(job: BatchJobProgress | null | undefined): boolean {
@@ -58,7 +125,7 @@ export async function fetchBatchJob(jobId: string): Promise<BatchJobProgress | n
       `/api/batch-jobs/${encodeURIComponent(jobId)}`,
       { timeoutMs: 8000 },
     );
-    return res?.job ?? null;
+    return res?.job ? normalizeBatchJobProgress(res.job) : null;
   } catch {
     return null;
   }
@@ -70,7 +137,9 @@ export async function fetchBatchJobs(): Promise<BatchJobProgress[]> {
       "/api/batch-jobs",
       { timeoutMs: 8000 },
     );
-    return Array.isArray(res?.jobs) ? res.jobs : [];
+    return Array.isArray(res?.jobs)
+      ? res.jobs.map(normalizeBatchJobProgress)
+      : [];
   } catch {
     return [];
   }
@@ -82,7 +151,7 @@ export async function cancelBatchJob(jobId: string): Promise<BatchJobProgress | 
       `/api/batch-jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST", timeoutMs: 8000 },
     );
-    return res?.job ?? null;
+    return res?.job ? normalizeBatchJobProgress(res.job) : null;
   } catch {
     return null;
   }

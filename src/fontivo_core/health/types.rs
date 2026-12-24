@@ -10,6 +10,8 @@ pub struct WindowsFontItem {
     pub size: usize,
     pub hive: String,
     pub is_system_core: bool,
+    #[serde(default)]
+    pub is_essential_creative: bool,
     pub is_uninstallable: bool,
     #[serde(default)]
     pub pending_reboot_delete: bool,

@@ -512,6 +512,8 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                                 let is_core = super::protected::is_protected_system_font(
                                     &stem, &stem, &norm_path,
                                 );
+                                let is_essential_creative = !is_core
+                                    && super::protected::is_essential_creative_font(&stem, &stem);
                                 results.push(WindowsFontItem {
                                     id: String::new(),
                                     name: stem.clone(),
@@ -520,6 +522,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                                     size,
                                     hive: "HKCU".to_string(),
                                     is_system_core: is_core,
+                                    is_essential_creative,
                                     is_uninstallable: !is_core,
                                     pending_reboot_delete: false,
                                 });
@@ -550,6 +553,8 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                                 let is_core = super::protected::is_protected_system_font(
                                     &stem, &stem, &norm_path,
                                 );
+                                let is_essential_creative = !is_core
+                                    && super::protected::is_essential_creative_font(&stem, &stem);
                                 results.push(WindowsFontItem {
                                     id: String::new(),
                                     name: stem.clone(),
@@ -558,6 +563,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
                                     size,
                                     hive: "HKLM".to_string(),
                                     is_system_core: is_core,
+                                    is_essential_creative,
                                     is_uninstallable: !is_core,
                                     pending_reboot_delete: false,
                                 });
@@ -579,6 +585,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
             size: 892300,
             hive: "HKLM".to_string(),
             is_system_core: true,
+            is_essential_creative: false,
             is_uninstallable: false,
             pending_reboot_delete: false,
         });
@@ -590,6 +597,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
             size: 782400,
             hive: "HKLM".to_string(),
             is_system_core: true,
+            is_essential_creative: false,
             is_uninstallable: false,
             pending_reboot_delete: false,
         });
@@ -601,6 +609,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
             size: 654200,
             hive: "HKLM".to_string(),
             is_system_core: true,
+            is_essential_creative: false,
             is_uninstallable: false,
             pending_reboot_delete: false,
         });
@@ -612,6 +621,7 @@ pub fn enumerate_windows_fonts() -> Vec<WindowsFontItem> {
             size: 154200,
             hive: "HKCU".to_string(),
             is_system_core: false,
+            is_essential_creative: false,
             is_uninstallable: true,
             pending_reboot_delete: false,
         });
@@ -676,33 +686,37 @@ fn scan_registry_font_hive(
 
                 let clean_name = super::protected::strip_registry_font_suffix(&raw_val_name);
 
-                let family = clean_name
-                    .split(" Regular")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Bold")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Italic")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Light")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" SemiBold")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Black")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Medium")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .split(" Thin")
-                    .next()
-                    .unwrap_or(&clean_name)
-                    .trim()
-                    .to_string();
+                let family = if let Some(prefix) = clean_name.strip_suffix(" Regular") {
+                    prefix.trim().to_string()
+                } else {
+                    clean_name
+                        .split(" Regular")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Bold")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Italic")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Light")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" SemiBold")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Black")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Medium")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .split(" Thin")
+                        .next()
+                        .unwrap_or(&clean_name)
+                        .trim()
+                        .to_string()
+                };
 
                 let full_path = if raw_target.contains('\\') || raw_target.contains('/') {
                     PathBuf::from(&raw_target)
@@ -731,6 +745,8 @@ fn scan_registry_font_hive(
                     };
                     let is_core =
                         super::protected::is_protected_system_font(&clean_name, &family, &path_str);
+                    let is_essential_creative =
+                        !is_core && super::protected::is_essential_creative_font(&clean_name, &family);
                     let is_uninstallable = !is_core;
 
                     results.push(WindowsFontItem {
@@ -741,6 +757,7 @@ fn scan_registry_font_hive(
                         size,
                         hive: effective_hive.to_string(),
                         is_system_core: is_core,
+                        is_essential_creative,
                         is_uninstallable,
                         pending_reboot_delete: false,
                     });

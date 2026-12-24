@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.2] - 2026-12-24
+
+### Fixed & Improved
+- **Essential Designer ~800 Full 139/139 Resolution, Local-First Discovery & Modal Flow (`protected.rs`, `registry.rs`, `routes/essential_fonts.rs`, `WindowsFontsView.tsx`, `BatchJobProgressCard.tsx`)**:
+  - Fixed all 7 resolution misses observed in v1.2.1: replaced 5 Fontshare-only families (`Satoshi`, `Cabinet Grotesk`, `General Sans`, `Clash Display`, `Zodiak`) with 5 verified Google Fonts equivalents (`Josefin Sans`, `League Spartan`, `Tenor Sans`, `Marcellus`, `Abril Fatface`) while keeping Fontshare names protected in `CREATIVE_NAMES`; added CamelCase glued style tokenization (fixing `QuicksandBookOblique-Regular` / `BebasNeueBold`); fixed `Archivo Black` registry family parsing and longest-alias-first matching; and normalized `Big Shoulders Display` -> `Big Shoulders` (achieving **139/139** 100% Google Fonts resolution).
+  - Implemented strict local-first recursive discovery across all managed Fontivo folders (`EssentialDesigner`, `Google`, `Packs`, `Imported`, `Custom`, `Extracted`, `Downloads`) before downloading anything online, plus permanent local caching under `Fonts/Google/<SafeFamily>/` so restoring Windows and re-installing reuses 100% of local files with zero redundant downloads.
+  - Added `isEssentialCreative` on `WindowsFontItem`, pre-install family source counts (`installedFamiliesCount`, `localOnlyFamiliesCount`, `googleDownloadFamiliesCount`), and `BatchJobProgress` 3-step live progress + post-install summary & `failedFamilies` warning report.
+  - Moved the Essential Designer ~800 configurator cleanly into the **"Restore & Manage Fonts"** modal (4-card management grid) and made the `WindowsFontsView` header & filter pills compact and responsive.
+- **Adobe Bridge System Font vs RAM-Active Badge Purity (`routes/adobe.rs`, `AdobeBridgeView.tsx`, `DesignInspectorModal.tsx`)**:
+  - Added `inRam: boolean` on `ResolvedAdobeFont` and `inRam: number` on `AdobeFontCounts` (`false` for all `status === "system"` Windows fonts like `Gabriola`; `true` only for genuinely RAM-activated local fonts) and prioritized `status === "system"` first in UI badge rendering.
+- **System Health Multi-GPU Deduplication & Responsive Layout (`SystemHealthView.tsx`)**:
+  - Eliminated duplicate GPU rendering when 2+ GPUs are detected (3-card top KPI row + dedicated `multi-gpu-strip` rendering each GPU once), replaced truncated Engine/UI RAM labels with `flex-wrap` chips, and replaced `+X MB` with explicit `Shared: X MB` / `ذاكرة مشتركة: X MB`.
+
+---
+
 ## [1.2.1] - 2026-12-24
 
 ### Added & Improved
