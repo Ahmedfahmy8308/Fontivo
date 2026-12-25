@@ -697,7 +697,75 @@ fn test_native_windows_lnk_binary_parser_zero_powershell() {
         Some(r"C:\Work\Billboard.psb")
     );
 
-    // 4. Malformed / truncated / bad CLSID inputs safely return None without panicking
+    // 4. Windows 11 Arabic 0x1C .lnk: LinkInfo ANSI holds lossy CP1256 bytes, while
+    // LinkTargetIDList carries exact UTF-16LE BEEF0004 v9 long names.
+    let mut lnk_win11_arabic = Vec::new();
+    const LINK_CLSID: [u8; 16] = [
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x46,
+    ];
+    lnk_win11_arabic.extend_from_slice(&0x4Cu32.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&LINK_CLSID);
+    lnk_win11_arabic.extend_from_slice(&0x03u32.to_le_bytes()); // HasIDList | HasLinkInfo
+    lnk_win11_arabic.extend_from_slice(&[0u8; 52]);
+
+    let make_beef0004_v9_item = |item_type: u8, name: &str| -> Vec<u8> {
+        let mut item = vec![0u8, 0u8, item_type, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let ext_start = item.len() as u16;
+        let mut ext = vec![0u8; 46];
+        ext[2..4].copy_from_slice(&9u16.to_le_bytes()); // extVer = 9
+        ext[4..8].copy_from_slice(&[0x04, 0x00, 0xEF, 0xBE]); // BEEF0004
+        for u in name.encode_utf16() {
+            ext.extend_from_slice(&u.to_le_bytes());
+        }
+        ext.extend_from_slice(&0u16.to_le_bytes()); // NUL
+        ext.extend_from_slice(&ext_start.to_le_bytes()); // FirstOffset trailer
+        let ext_sz = ext.len() as u16;
+        ext[0..2].copy_from_slice(&ext_sz.to_le_bytes());
+        item.extend_from_slice(&ext);
+        let total = item.len() as u16;
+        item[0..2].copy_from_slice(&total.to_le_bytes());
+        item
+    };
+
+    let mut id_list = Vec::new();
+    let drive_item: [u8; 8] = [8, 0, 0x2F, b'C', b':', b'\\', 0, 0];
+    id_list.extend_from_slice(&drive_item);
+    id_list.extend_from_slice(&make_beef0004_v9_item(0x31, "work 27"));
+    id_list.extend_from_slice(&make_beef0004_v9_item(0x31, "رضا عبد الفتاح"));
+    id_list.extend_from_slice(&make_beef0004_v9_item(0x32, "بنر رضا 4-3.psd 22.psd"));
+    id_list.extend_from_slice(&0u16.to_le_bytes()); // IDList terminator
+    lnk_win11_arabic.extend_from_slice(&(id_list.len() as u16).to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&id_list);
+
+    // Append 0x1C LinkInfo with raw CP1256 bytes (non-UTF-8!)
+    let mut li_body = Vec::new();
+    li_body.extend_from_slice(&16u32.to_le_bytes());
+    li_body.extend_from_slice(&[0u8; 12]);
+    let base_off = 0x1Cu32 + li_body.len() as u32;
+    li_body.extend_from_slice(&[
+        b'C', b':', b'\\', b'w', b'o', b'r', b'k', b' ', b'2', b'7', b'\\', 0xD1, 0xD6, 0xC7, 0x00,
+    ]);
+    let suf_off = 0x1Cu32 + li_body.len() as u32;
+    li_body.push(0);
+    let li_size = 0x1Cu32 + li_body.len() as u32;
+    lnk_win11_arabic.extend_from_slice(&li_size.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&0x1Cu32.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&1u32.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&0x1Cu32.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&base_off.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&0u32.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&suf_off.to_le_bytes());
+    lnk_win11_arabic.extend_from_slice(&li_body);
+
+    let parsed_arabic = AdobeListener::parse_windows_lnk_bytes(&lnk_win11_arabic);
+    assert_eq!(
+        parsed_arabic.as_deref(),
+        Some(r"C:\work 27\رضا عبد الفتاح\بنر رضا 4-3.psd 22.psd")
+    );
+    assert!(!parsed_arabic.unwrap().contains('\u{FFFD}'));
+
+    // 5. Malformed / truncated / bad CLSID inputs safely return None without panicking
     assert_eq!(AdobeListener::parse_windows_lnk_bytes(&[]), None);
     assert_eq!(AdobeListener::parse_windows_lnk_bytes(&[0u8; 76]), None);
     let mut bad_clsid = lnk_ansi.clone();

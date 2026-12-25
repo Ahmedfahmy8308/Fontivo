@@ -1092,29 +1092,84 @@ impl AdobeScanner {
         }
     }
 
+    /// Extracts `/Name (...)` font descriptors strictly inside `/FontSet [ ... ]` blocks
+    /// so Illustrator/PDF OCG layer names (e.g. `/Name (Background)`, `/Name (Artwork Layers)`)
+    /// are never falsely reported as missing fonts.
     fn scan_font_set_bytes(bytes: &[u8], found: &mut HashSet<String>) {
-        // Look for /Name ( ... ) inside font descriptors
+        let fontset_marker = b"/FontSet";
         let name_marker = b"/Name (";
-        let mut cursor = 0;
-        while cursor + name_marker.len() < bytes.len() {
-            if let Some(pos) = bytes[cursor..]
-                .windows(name_marker.len())
-                .position(|w| w == name_marker)
-            {
-                let start = cursor + pos + name_marker.len();
-                if let Some(end_pos) = bytes[start..].iter().position(|&b| b == b')') {
-                    let raw_bytes = &bytes[start..start + end_pos];
+        let mut cursor = 0usize;
+
+        while cursor + fontset_marker.len() < bytes.len() {
+            let Some(rel) = bytes[cursor..]
+                .windows(fontset_marker.len())
+                .position(|w| w == fontset_marker)
+            else {
+                break;
+            };
+            let mut pos = cursor + rel + fontset_marker.len();
+
+            // Skip ASCII whitespace between `/FontSet` and `[`
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() || bytes[pos] != b'[' {
+                cursor = pos;
+                continue;
+            }
+
+            // Locate matching closing `]` while ignoring brackets inside `(...)` strings
+            let block_start = pos + 1;
+            let mut scan = block_start;
+            let mut depth = 1usize;
+            let mut in_string = false;
+            let mut escaped = false;
+            while scan < bytes.len() && depth > 0 {
+                let b = bytes[scan];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b')' {
+                        in_string = false;
+                    }
+                } else {
+                    match b {
+                        b'(' => in_string = true,
+                        b'[' => depth += 1,
+                        b']' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                scan += 1;
+            }
+
+            let block_end = if depth == 0 { scan - 1 } else { scan };
+            let block = &bytes[block_start..block_end];
+
+            let mut inner = 0usize;
+            while inner + name_marker.len() < block.len() {
+                let Some(pos_rel) = block[inner..]
+                    .windows(name_marker.len())
+                    .position(|w| w == name_marker)
+                else {
+                    break;
+                };
+                let start = inner + pos_rel + name_marker.len();
+                if let Some(end_pos) = block[start..].iter().position(|&b| b == b')') {
+                    let raw_bytes = &block[start..start + end_pos];
                     let clean = Self::decode_font_name_bytes(raw_bytes);
                     if clean.len() > 1 {
                         found.insert(clean);
                     }
-                    cursor = start + end_pos + 1;
+                    inner = start + end_pos + 1;
                 } else {
                     break;
                 }
-            } else {
-                break;
             }
+
+            cursor = block_end.saturating_add(1);
         }
     }
 
@@ -1212,6 +1267,26 @@ mod tests {
         assert!(!extracted.contains(&"AdobeInvisFont".to_string()));
         assert!(!extracted.contains(&"AdobeEveryLineComposer".to_string()));
         assert!(!extracted.contains(&"MojikumiTable1".to_string()));
+    }
+
+    #[test]
+    fn test_ignores_illustrator_layer_names_outside_fontset() {
+        let fake_ai_stream = br#"
+            << /Type /OCG /Name (Background) >>
+            << /Type /OCG /Name (Artwork Layers) >>
+            << /Type /OCG /Name (QR Frame) >>
+            /FontSet [
+                << /Name (Cairo-Bold) >>
+                << /Name (Poppins-SemiBold) >>
+            ]
+            << /Type /OCG /Name (TAKSIM Logo \055 Original Vector) >>
+        "#;
+
+        let extracted = AdobeScanner::extract_font_names_from_bytes(fake_ai_stream);
+        assert_eq!(
+            extracted,
+            vec!["Cairo-Bold".to_string(), "Poppins-SemiBold".to_string()]
+        );
     }
 
     #[test]

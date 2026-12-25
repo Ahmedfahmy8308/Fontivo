@@ -887,7 +887,11 @@ export default function AdobeBridgeView({
                           <span className="px-2 py-0.5 rounded-md bg-[var(--color-action)]/15 text-[var(--color-action)] text-[10px] font-bold uppercase shrink-0">
                             {doc.appName}
                           </span>
-                          <span className="text-sm font-bold text-[var(--color-text-header)] truncate">
+                          <span
+                            dir="ltr"
+                            style={{ unicodeBidi: "isolate" }}
+                            className="text-sm font-bold text-[var(--color-text-header)] truncate"
+                          >
                             {doc.documentName}
                           </span>
                         </div>
