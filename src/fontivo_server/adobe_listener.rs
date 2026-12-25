@@ -252,6 +252,44 @@ impl AdobeListener {
             });
     }
 
+    /// Matches a library font accurately using `routes::adobe::matches_design_font` for PostScript
+    /// names (preventing naive substring collisions like `"Inter"` or `"MyriadPro-Regular"` hitting
+    /// unrelated fonts) while preserving exact family lookup for `{"family":"Cairo"}` compatibility.
+    fn find_matching_library_font(
+        fonts: &[crate::server::state::FontRecord],
+        target_ps: Option<&str>,
+        target_fam: Option<&str>,
+    ) -> Option<crate::server::state::FontRecord> {
+        if let Some(ps) = target_ps {
+            let trimmed = ps.trim();
+            if !trimmed.is_empty() {
+                if let Some(matched) = fonts
+                    .iter()
+                    .find(|f| super::routes::adobe::matches_design_font(trimmed, f))
+                {
+                    return Some(matched.clone());
+                }
+            }
+        }
+        if let Some(fam) = target_fam {
+            let trimmed = fam.trim();
+            if !trimmed.is_empty() {
+                let fam_low = trimmed.to_ascii_lowercase();
+                if let Some(matched) = fonts.iter().find(|f| {
+                    f.family
+                        .as_deref()
+                        .is_some_and(|ff| ff.eq_ignore_ascii_case(trimmed))
+                        || f.display_name
+                            .as_deref()
+                            .is_some_and(|dd| dd.to_ascii_lowercase() == fam_low)
+                }) {
+                    return Some(matched.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn handle_bridge_request(
         mut req: tiny_http::Request,
         state: &Arc<RwLock<AppState>>,
@@ -365,34 +403,12 @@ impl AdobeListener {
             let mut activated_name = None;
 
             if let Ok(data) = parsed {
-                let target_ps = data.post_script_name.map(|s| s.to_lowercase());
-                let target_fam = data.family.map(|s| s.to_lowercase());
-
                 let mut st = state.write().unwrap();
-                let found = st
-                    .fonts
-                    .iter()
-                    .find(|f| {
-                        if let Some(ref ps) = target_ps {
-                            if let Some(ref f_ps) = f.post_script_name {
-                                if f_ps.to_lowercase() == *ps {
-                                    return true;
-                                }
-                            }
-                            if f.name.to_lowercase().contains(ps) {
-                                return true;
-                            }
-                        }
-                        if let Some(ref fam) = target_fam {
-                            if let Some(ref f_fam) = f.family {
-                                if f_fam.to_lowercase() == *fam {
-                                    return true;
-                                }
-                            }
-                        }
-                        false
-                    })
-                    .cloned();
+                let found = Self::find_matching_library_font(
+                    &st.fonts,
+                    data.post_script_name.as_deref(),
+                    data.family.as_deref(),
+                );
 
                 if let Some(font) = found {
                     let _ = st.activator.activate_ram(&font.path);
@@ -521,43 +537,19 @@ impl AdobeListener {
 
                             for q in font_queries {
                                 let (target_ps, target_fam) = if let Some(s) = q.as_str() {
-                                    (Some(s.to_lowercase()), Some(s.to_lowercase()))
+                                    (Some(s), Some(s))
                                 } else {
                                     (
                                         q.get("postscriptName")
                                             .or_else(|| q.get("postScriptName"))
-                                            .and_then(|v| v.as_str())
-                                            .map(|s| s.to_lowercase()),
-                                        q.get("family")
-                                            .and_then(|v| v.as_str())
-                                            .map(|s| s.to_lowercase()),
+                                            .and_then(|v| v.as_str()),
+                                        q.get("family").and_then(|v| v.as_str()),
                                     )
                                 };
 
-                                let found = st
-                                    .fonts
-                                    .iter()
-                                    .find(|f| {
-                                        if let Some(ref ps) = target_ps {
-                                            if let Some(ref f_ps) = f.post_script_name {
-                                                if f_ps.to_lowercase() == *ps {
-                                                    return true;
-                                                }
-                                            }
-                                            if f.name.to_lowercase().contains(ps) {
-                                                return true;
-                                            }
-                                        }
-                                        if let Some(ref fam) = target_fam {
-                                            if let Some(ref f_fam) = f.family {
-                                                if f_fam.to_lowercase() == *fam {
-                                                    return true;
-                                                }
-                                            }
-                                        }
-                                        false
-                                    })
-                                    .cloned();
+                                let found = Self::find_matching_library_font(
+                                    &st.fonts, target_ps, target_fam,
+                                );
 
                                 if let Some(font) = found {
                                     let _ = st.activator.activate_ram(&font.path);
@@ -601,38 +593,12 @@ impl AdobeListener {
                             let target_ps = params
                                 .get("postscriptName")
                                 .or_else(|| params.get("postScriptName"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_lowercase());
-                            let target_fam = params
-                                .get("family")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_lowercase());
+                                .and_then(|v| v.as_str());
+                            let target_fam = params.get("family").and_then(|v| v.as_str());
 
                             let mut st = state.write().unwrap();
-                            let found = st
-                                .fonts
-                                .iter()
-                                .find(|f| {
-                                    if let Some(ref ps) = target_ps {
-                                        if let Some(ref f_ps) = f.post_script_name {
-                                            if f_ps.to_lowercase() == *ps {
-                                                return true;
-                                            }
-                                        }
-                                        if f.name.to_lowercase().contains(ps) {
-                                            return true;
-                                        }
-                                    }
-                                    if let Some(ref fam) = target_fam {
-                                        if let Some(ref f_fam) = f.family {
-                                            if f_fam.to_lowercase() == *fam {
-                                                return true;
-                                            }
-                                        }
-                                    }
-                                    false
-                                })
-                                .cloned();
+                            let found =
+                                Self::find_matching_library_font(&st.fonts, target_ps, target_fam);
 
                             if let Some(font) = found {
                                 let _ = st.activator.activate_ram(&font.path);
@@ -799,13 +765,235 @@ impl AdobeListener {
         None
     }
 
+    /// Decodes ANSI bytes using the active Windows codepage (`CP_ACP`, e.g. CP1256 on Arabic Windows)
+    /// so `0x1C` `.lnk` `LocalBasePath` entries with non-ASCII paths never turn into `U+FFFD`.
+    #[cfg(windows)]
+    fn decode_lnk_ansi_bytes(bytes: &[u8]) -> String {
+        if bytes.is_empty() {
+            return String::new();
+        }
+        if bytes.is_ascii() {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        if bytes.len() <= i32::MAX as usize {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn MultiByteToWideChar(
+                    code_page: u32,
+                    dw_flags: u32,
+                    lp_multi_byte_str: *const u8,
+                    cb_multi_byte: i32,
+                    lp_wide_char_str: *mut u16,
+                    cch_wide_char: i32,
+                ) -> i32;
+            }
+            const CP_ACP: u32 = 0;
+            unsafe {
+                let needed = MultiByteToWideChar(
+                    CP_ACP,
+                    0,
+                    bytes.as_ptr(),
+                    bytes.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if needed > 0 {
+                    let mut wide = vec![0u16; needed as usize];
+                    let written = MultiByteToWideChar(
+                        CP_ACP,
+                        0,
+                        bytes.as_ptr(),
+                        bytes.len() as i32,
+                        wide.as_mut_ptr(),
+                        needed,
+                    );
+                    if written > 0 {
+                        return String::from_utf16_lossy(&wide[..written as usize]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    #[cfg(not(windows))]
+    fn decode_lnk_ansi_bytes(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// Extracts an exact UTF-16LE path from Windows `LinkTargetIDList` items (`0x2F` drive root +
+    /// `0xBEEF0004` v3/v7/v8/v9 long-filename extension blocks). Works cross-platform with zero
+    /// codepage assumptions, fixing Arabic/Unicode shortcuts whose `LinkInfo` header is `0x1C`.
+    fn parse_lnk_idlist_unicode_path(id_list: &[u8]) -> Option<String> {
+        let mut p = 0usize;
+        let mut drive: Option<String> = None;
+        let mut segments: Vec<String> = Vec::new();
+
+        while p + 2 <= id_list.len() {
+            let sz = u16::from_le_bytes([id_list[p], id_list[p + 1]]) as usize;
+            if sz == 0 {
+                break;
+            }
+            let item_end = p.checked_add(sz)?;
+            if item_end > id_list.len() {
+                break;
+            }
+            let item = &id_list[p..item_end];
+            p = item_end;
+
+            if item.len() < 3 {
+                continue;
+            }
+            match item[2] {
+                // Drive root SHITEMID (e.g. "C:\")
+                0x2F if item.len() >= 6 => {
+                    let root_bytes = &item[3..6];
+                    if root_bytes[0].is_ascii_alphabetic()
+                        && root_bytes[1] == b':'
+                        && (root_bytes[2] == b'\\' || root_bytes[2] == b'/')
+                    {
+                        drive = Some(format!("{}:\\", root_bytes[0] as char));
+                    }
+                }
+                // File/folder SHITEMIDs carrying optional BEEF0004 Unicode long-name extension
+                0x31 | 0x32 | 0x35 | 0x36 => {
+                    if drive.is_none() {
+                        continue;
+                    }
+                    let mut found_ext = None;
+                    let mut k = 4usize;
+                    while item.len() >= 12 && k + 4 <= item.len() {
+                        if item[k..k + 4] == [0x04, 0x00, 0xEF, 0xBE] {
+                            let ext_start = k - 4;
+                            let ext_sz =
+                                u16::from_le_bytes([item[ext_start], item[ext_start + 1]]) as usize;
+                            let ext_ver =
+                                u16::from_le_bytes([item[ext_start + 2], item[ext_start + 3]]);
+                            let name_off = if ext_ver >= 9 {
+                                46
+                            } else if ext_ver == 8 {
+                                42
+                            } else if ext_ver == 7 {
+                                38
+                            } else if ext_ver >= 3 {
+                                20
+                            } else {
+                                break;
+                            };
+                            let ext_end = ext_start.saturating_add(ext_sz).min(item.len());
+                            if ext_start + name_off + 2 <= ext_end {
+                                // Exclude trailing 2-byte FirstOffset field when present
+                                let str_end = ext_end.saturating_sub(2);
+                                if ext_start + name_off + 2 <= str_end {
+                                    let slice = &item[ext_start + name_off..str_end];
+                                    let mut units = Vec::new();
+                                    let mut u = 0usize;
+                                    while u + 1 < slice.len() {
+                                        let code = u16::from_le_bytes([slice[u], slice[u + 1]]);
+                                        if code == 0 {
+                                            break;
+                                        }
+                                        units.push(code);
+                                        u += 2;
+                                    }
+                                    let seg = String::from_utf16_lossy(&units).trim().to_string();
+                                    if !seg.is_empty() {
+                                        found_ext = Some(seg);
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        k += 1;
+                    }
+                    if let Some(seg) = found_ext {
+                        segments.push(seg);
+                    } else {
+                        // Missing BEEF0004 on a path segment after drive root: avoid returning a truncated path.
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(drv) = drive {
+            if !segments.is_empty() {
+                return Some(format!("{}{}", drv, segments.join("\\")));
+            }
+        }
+        None
+    }
+
+    /// Reads `RELATIVE_PATH` and `WORKING_DIR` from the MS-SHLLINK `StringData` section.
+    #[cfg(windows)]
+    fn parse_lnk_string_data(
+        bytes: &[u8],
+        start_offset: usize,
+        link_flags: u32,
+    ) -> (Option<String>, Option<String>) {
+        const FLAG_HAS_NAME: u32 = 0x0000_0004;
+        const FLAG_HAS_RELATIVE_PATH: u32 = 0x0000_0008;
+        const FLAG_HAS_WORKING_DIR: u32 = 0x0000_0010;
+        const FLAG_IS_UNICODE: u32 = 0x0000_0080;
+
+        let is_unicode = (link_flags & FLAG_IS_UNICODE) != 0;
+        let mut cursor = start_offset;
+        let mut rel_path = None;
+        let mut work_dir = None;
+
+        for flag in [FLAG_HAS_NAME, FLAG_HAS_RELATIVE_PATH, FLAG_HAS_WORKING_DIR] {
+            if (link_flags & flag) == 0 {
+                continue;
+            }
+            if cursor + 2 > bytes.len() {
+                break;
+            }
+            let char_count = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
+            cursor += 2;
+            let byte_len = if is_unicode {
+                match char_count.checked_mul(2) {
+                    Some(n) => n,
+                    None => break,
+                }
+            } else {
+                char_count
+            };
+            let end = match cursor.checked_add(byte_len) {
+                Some(e) if e <= bytes.len() => e,
+                _ => break,
+            };
+            let val = if is_unicode {
+                let mut units = Vec::with_capacity(char_count);
+                let mut i = cursor;
+                while i + 1 < end {
+                    units.push(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
+                    i += 2;
+                }
+                String::from_utf16_lossy(&units)
+            } else {
+                Self::decode_lnk_ansi_bytes(&bytes[cursor..end])
+            };
+            cursor = end;
+            let trimmed = val.trim().to_string();
+            if !trimmed.is_empty() {
+                if flag == FLAG_HAS_RELATIVE_PATH {
+                    rel_path = Some(trimmed);
+                } else if flag == FLAG_HAS_WORKING_DIR {
+                    work_dir = Some(trimmed);
+                }
+            }
+        }
+
+        (rel_path, work_dir)
+    }
+
     /// Pure-Rust MS-SHLLINK (`.lnk`) binary parser (ZERO child processes / ZERO PowerShell).
     ///
-    /// Parses `ShellLinkHeader` (76 bytes), skips `LinkTargetIDList` when `HasLinkTargetIDList`
-    /// is set, and extracts the target path from `LinkInfo`:
-    /// - Prefers Unicode `LocalBasePathUnicode` + `CommonPathSuffixUnicode` (`LinkInfoHeaderSize >= 0x24`)
-    /// - Falls back to ANSI `LocalBasePath` + `CommonPathSuffix`
-    /// - Also supports UNC network shares (`CommonNetworkRelativeLink` + `CommonPathSuffix`)
+    /// Resolution priority (preserves exact Arabic/Unicode paths on Windows 11 `0x1C` shortcuts):
+    /// 1. `LinkInfo` Unicode (`LocalBasePathUnicode` + `CommonPathSuffixUnicode`, `header >= 0x24`)
+    /// 2. `LinkTargetIDList` drive root (`0x2F`) + `BEEF0004` UTF-16LE long filenames
+    /// 3. `LinkInfo` ANSI (`LocalBasePath` + `CommonPathSuffix`) / UNC decoded with `CP_ACP` on Windows
     pub fn parse_windows_lnk_bytes(bytes: &[u8]) -> Option<String> {
         const SHELL_LINK_HEADER_SIZE: usize = 0x4C; // 76 bytes
         const LINK_CLSID: [u8; 16] = [
@@ -833,7 +1021,7 @@ impl AdobeListener {
             }
             let slice = &buf[off..];
             let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-            String::from_utf8_lossy(&slice[..end]).into_owned()
+            AdobeListener::decode_lnk_ansi_bytes(&slice[..end])
         }
 
         fn read_utf16le_nul(buf: &[u8], off: usize) -> String {
@@ -880,129 +1068,189 @@ impl AdobeListener {
         }
 
         let link_flags = read_u32_le(bytes, 20)?;
-        if (link_flags & FLAG_HAS_LINK_INFO) == 0 {
-            return None;
-        }
-
         let mut cursor = SHELL_LINK_HEADER_SIZE;
+        let mut idlist_unicode_path: Option<String> = None;
 
-        // Skip LinkTargetIDList when present
+        // Parse LinkTargetIDList when present (also provides exact UTF-16LE path via BEEF0004)
         if (link_flags & FLAG_HAS_LINK_TARGET_ID_LIST) != 0 {
             let id_list_size = read_u16_le(bytes, cursor)? as usize;
-            cursor = cursor.checked_add(2)?.checked_add(id_list_size)?;
-            if cursor > bytes.len() {
+            let id_start = cursor.checked_add(2)?;
+            let id_end = id_start.checked_add(id_list_size)?;
+            if id_end > bytes.len() {
                 return None;
             }
+            idlist_unicode_path = Self::parse_lnk_idlist_unicode_path(&bytes[id_start..id_end]);
+            cursor = id_end;
         }
 
-        // Parse LinkInfo structure
-        let li_start = cursor;
-        if li_start.checked_add(28)? > bytes.len() {
-            return None;
-        }
+        // Parse LinkInfo structure when present
+        if (link_flags & FLAG_HAS_LINK_INFO) != 0 && cursor.checked_add(28).is_some_and(|e| e <= bytes.len()) {
+            let li_start = cursor;
+            let link_info_size = read_u32_le(bytes, li_start)? as usize;
+            let link_info_header_size = read_u32_le(bytes, li_start + 4)? as usize;
+            if link_info_size >= 28 && link_info_header_size >= 28 {
+                let li_end = li_start.checked_add(link_info_size)?;
+                if li_end <= bytes.len() {
+                    let li = &bytes[li_start..li_end];
+                    let link_info_flags = read_u32_le(li, 8)?;
+                    let local_base_path_off = read_u32_le(li, 16)? as usize;
+                    let common_net_link_off = read_u32_le(li, 20)? as usize;
+                    let common_path_suffix_off = read_u32_le(li, 24)? as usize;
 
-        let link_info_size = read_u32_le(bytes, li_start)? as usize;
-        let link_info_header_size = read_u32_le(bytes, li_start + 4)? as usize;
-        if link_info_size < 28 || link_info_header_size < 28 {
-            return None;
-        }
-        let li_end = li_start.checked_add(link_info_size)?;
-        if li_end > bytes.len() {
-            return None;
-        }
-        let li = &bytes[li_start..li_end];
-
-        let link_info_flags = read_u32_le(li, 8)?;
-        let local_base_path_off = read_u32_le(li, 16)? as usize;
-        let common_net_link_off = read_u32_le(li, 20)? as usize;
-        let common_path_suffix_off = read_u32_le(li, 24)? as usize;
-
-        let (local_base_uni_off, common_suffix_uni_off) =
-            if link_info_header_size >= 0x24 && li.len() >= 36 {
-                (read_u32_le(li, 28)? as usize, read_u32_le(li, 32)? as usize)
-            } else {
-                (0, 0)
-            };
-
-        // 1. Local disk volume + LocalBasePath (prefer Unicode offsets when present)
-        if (link_info_flags & LINK_INFO_VOLUME_AND_LOCAL_PATH) != 0 {
-            if local_base_uni_off > 0 && local_base_uni_off < li.len() {
-                let base = read_utf16le_nul(li, local_base_uni_off);
-                let suffix = if common_suffix_uni_off > 0 && common_suffix_uni_off < li.len() {
-                    read_utf16le_nul(li, common_suffix_uni_off)
-                } else {
-                    String::new()
-                };
-                let combined = combine_path(&base, &suffix);
-                if !combined.is_empty() {
-                    return Some(combined);
-                }
-            }
-
-            if local_base_path_off > 0 && local_base_path_off < li.len() {
-                let base = read_ansi_nul(li, local_base_path_off);
-                let suffix = if common_path_suffix_off > 0 && common_path_suffix_off < li.len() {
-                    read_ansi_nul(li, common_path_suffix_off)
-                } else {
-                    String::new()
-                };
-                let combined = combine_path(&base, &suffix);
-                if !combined.is_empty() {
-                    return Some(combined);
-                }
-            }
-        }
-
-        // 2. Network share (UNC) CommonNetworkRelativeLink + CommonPathSuffix
-        if (link_info_flags & LINK_INFO_COMMON_NETWORK_LINK) != 0
-            && common_net_link_off > 0
-            && common_net_link_off
-                .checked_add(20)
-                .is_some_and(|e| e <= li.len())
-        {
-            let cn_slice = &li[common_net_link_off..];
-            let cn_size = read_u32_le(cn_slice, 0)? as usize;
-            if cn_size >= 20 && cn_size <= cn_slice.len() {
-                let cn = &cn_slice[..cn_size];
-                let net_name_off = read_u32_le(cn, 8)? as usize;
-
-                if net_name_off > 0x14 && cn.len() >= 24 {
-                    let net_name_uni_off = read_u32_le(cn, 20)? as usize;
-                    if net_name_uni_off > 0 && net_name_uni_off < cn.len() {
-                        let base = read_utf16le_nul(cn, net_name_uni_off);
-                        let suffix = if common_suffix_uni_off > 0
-                            && common_suffix_uni_off < li.len()
-                        {
-                            read_utf16le_nul(li, common_suffix_uni_off)
-                        } else if common_path_suffix_off > 0 && common_path_suffix_off < li.len() {
-                            read_ansi_nul(li, common_path_suffix_off)
+                    let (local_base_uni_off, common_suffix_uni_off) =
+                        if link_info_header_size >= 0x24 && li.len() >= 36 {
+                            (read_u32_le(li, 28)? as usize, read_u32_le(li, 32)? as usize)
                         } else {
-                            String::new()
+                            (0, 0)
                         };
+
+                    // 1. Prefer LinkInfo Unicode fields when present (header >= 0x24)
+                    if (link_info_flags & LINK_INFO_VOLUME_AND_LOCAL_PATH) != 0
+                        && local_base_uni_off > 0
+                        && local_base_uni_off < li.len()
+                    {
+                        let base = read_utf16le_nul(li, local_base_uni_off);
+                        let suffix =
+                            if common_suffix_uni_off > 0 && common_suffix_uni_off < li.len() {
+                                read_utf16le_nul(li, common_suffix_uni_off)
+                            } else {
+                                String::new()
+                            };
                         let combined = combine_path(&base, &suffix);
                         if !combined.is_empty() {
                             return Some(combined);
                         }
                     }
-                }
 
-                if net_name_off > 0 && net_name_off < cn.len() {
-                    let base = read_ansi_nul(cn, net_name_off);
-                    let suffix = if common_path_suffix_off > 0 && common_path_suffix_off < li.len()
+                    // 2. Prefer LinkTargetIDList BEEF0004 UTF-16LE path over lossy ANSI LinkInfo
+                    if let Some(ref uni_path) = idlist_unicode_path {
+                        return Some(uni_path.clone());
+                    }
+
+                    // 3. Local disk ANSI LocalBasePath (decoded via CP_ACP on Windows)
+                    if (link_info_flags & LINK_INFO_VOLUME_AND_LOCAL_PATH) != 0
+                        && local_base_path_off > 0
+                        && local_base_path_off < li.len()
                     {
-                        read_ansi_nul(li, common_path_suffix_off)
-                    } else {
-                        String::new()
-                    };
-                    let combined = combine_path(&base, &suffix);
-                    if !combined.is_empty() {
-                        return Some(combined);
+                        let base = read_ansi_nul(li, local_base_path_off);
+                        let suffix =
+                            if common_path_suffix_off > 0 && common_path_suffix_off < li.len() {
+                                read_ansi_nul(li, common_path_suffix_off)
+                            } else {
+                                String::new()
+                            };
+                        let combined = combine_path(&base, &suffix);
+                        if !combined.is_empty() {
+                            return Some(combined);
+                        }
+                    }
+
+                    // 4. Network share (UNC) CommonNetworkRelativeLink + CommonPathSuffix
+                    if (link_info_flags & LINK_INFO_COMMON_NETWORK_LINK) != 0
+                        && common_net_link_off > 0
+                        && common_net_link_off
+                            .checked_add(20)
+                            .is_some_and(|e| e <= li.len())
+                    {
+                        let cn_slice = &li[common_net_link_off..];
+                        let cn_size = read_u32_le(cn_slice, 0)? as usize;
+                        if cn_size >= 20 && cn_size <= cn_slice.len() {
+                            let cn = &cn_slice[..cn_size];
+                            let net_name_off = read_u32_le(cn, 8)? as usize;
+
+                            if net_name_off > 0x14 && cn.len() >= 24 {
+                                let net_name_uni_off = read_u32_le(cn, 20)? as usize;
+                                if net_name_uni_off > 0 && net_name_uni_off < cn.len() {
+                                    let base = read_utf16le_nul(cn, net_name_uni_off);
+                                    let suffix = if common_suffix_uni_off > 0
+                                        && common_suffix_uni_off < li.len()
+                                    {
+                                        read_utf16le_nul(li, common_suffix_uni_off)
+                                    } else if common_path_suffix_off > 0
+                                        && common_path_suffix_off < li.len()
+                                    {
+                                        read_ansi_nul(li, common_path_suffix_off)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let combined = combine_path(&base, &suffix);
+                                    if !combined.is_empty() {
+                                        return Some(combined);
+                                    }
+                                }
+                            }
+
+                            if net_name_off > 0 && net_name_off < cn.len() {
+                                let base = read_ansi_nul(cn, net_name_off);
+                                let suffix = if common_path_suffix_off > 0
+                                    && common_path_suffix_off < li.len()
+                                {
+                                    read_ansi_nul(li, common_path_suffix_off)
+                                } else {
+                                    String::new()
+                                };
+                                let combined = combine_path(&base, &suffix);
+                                if !combined.is_empty() {
+                                    return Some(combined);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        None
+        idlist_unicode_path
+    }
+
+    /// Resolves candidate target paths from `.lnk` bytes, falling back to Unicode `StringData`
+    /// (`WORKING_DIR` + `expected_name` / `RELATIVE_PATH`) when `LinkInfo` / `IDList` cannot resolve.
+    #[cfg(windows)]
+    fn resolve_lnk_target_candidates(
+        bytes: &[u8],
+        lnk_path: &Path,
+        expected_name: &str,
+    ) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(primary) = Self::parse_windows_lnk_bytes(bytes) {
+            out.push(PathBuf::from(primary));
+        }
+        if bytes.len() >= 0x4C {
+            let flags = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            let mut cursor = 0x4Cusize;
+            let mut ok = true;
+            if (flags & 0x01) != 0 {
+                if cursor + 2 <= bytes.len() {
+                    let id_sz = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
+                    cursor = cursor.saturating_add(2).saturating_add(id_sz);
+                } else {
+                    ok = false;
+                }
+            }
+            if ok && (flags & 0x02) != 0 {
+                if cursor + 4 <= bytes.len() {
+                    let li_sz = u32::from_le_bytes([
+                        bytes[cursor],
+                        bytes[cursor + 1],
+                        bytes[cursor + 2],
+                        bytes[cursor + 3],
+                    ]) as usize;
+                    cursor = cursor.saturating_add(li_sz);
+                } else {
+                    ok = false;
+                }
+            }
+            if ok && cursor <= bytes.len() {
+                let (rel_path, work_dir) = Self::parse_lnk_string_data(bytes, cursor, flags);
+                if let Some(wd) = work_dir {
+                    out.push(PathBuf::from(wd).join(expected_name));
+                }
+                if let (Some(rp), Some(parent)) = (rel_path, lnk_path.parent()) {
+                    out.push(parent.join(rp));
+                }
+            }
+        }
+        out
     }
 
     /// Resolves an open document's full disk path from `%APPDATA%\Microsoft\Windows\Recent\<doc>.lnk`
@@ -1043,12 +1291,13 @@ impl AdobeListener {
         }
 
         let bytes = fs::read(&lnk_path).ok()?;
-        let target_str = Self::parse_windows_lnk_bytes(&bytes)?;
-        let target = PathBuf::from(&target_str);
-        if target.is_file() {
-            let target_name = target.file_name()?.to_str()?;
-            if target_name.eq_ignore_ascii_case(clean_name) {
-                return Some(target);
+        for target in Self::resolve_lnk_target_candidates(&bytes, &lnk_path, clean_name) {
+            if target.is_file() {
+                if let Some(target_name) = target.file_name().and_then(|s| s.to_str()) {
+                    if target_name.eq_ignore_ascii_case(clean_name) {
+                        return Some(target);
+                    }
+                }
             }
         }
         None
@@ -1387,7 +1636,6 @@ impl AdobeListener {
                 let mut miss_retry_after: HashMap<String, Instant> = HashMap::new();
                 let mut debounce_tracker = SaveDebounceTracker::new();
                 let mut session_docs: HashMap<String, (String, String, String)> = HashMap::new();
-                let mut missed_ticks: HashMap<String, u8> = HashMap::new();
                 let search_roots = Self::default_design_search_roots();
                 let miss_cooldown = Duration::from_secs(15);
 
@@ -1398,34 +1646,22 @@ impl AdobeListener {
                         .map(|a| a.to_ascii_lowercase())
                         .collect();
 
-                    // Prune documents belonging to Adobe apps that are no longer running
+                    // Prune documents only when their host Adobe app exits.
+                    // Photoshop 2026/2027 OWL tabbed UI exposes only the active tab in Win32
+                    // window titles, so pruning absent tabs after 2s would erase all other open tabs.
                     session_docs.retain(|_, (app_name, _, _)| {
                         running_set.contains(&app_name.to_ascii_lowercase())
                     });
 
-                    // Track currently observed open documents and auto-prune closed tabs after 2 ticks (~2s)
-                    let mut observed_now: HashSet<String> = HashSet::with_capacity(open_docs.len());
+                    // Merge currently observed open documents into the active session map
                     for (app_name, window_title, doc_name) in open_docs {
                         let doc_id = format!(
                             "{}::{}",
                             app_name.to_ascii_lowercase(),
                             doc_name.to_ascii_lowercase()
                         );
-                        observed_now.insert(doc_id.clone());
-                        missed_ticks.remove(&doc_id);
                         session_docs.insert(doc_id, (app_name, window_title, doc_name));
                     }
-
-                    session_docs.retain(|doc_id, _| {
-                        if observed_now.contains(doc_id) {
-                            true
-                        } else {
-                            let misses = missed_ticks.entry(doc_id.clone()).or_insert(0);
-                            *misses = misses.saturating_add(1);
-                            *misses < 2
-                        }
-                    });
-                    missed_ticks.retain(|doc_id, _| session_docs.contains_key(doc_id));
 
                     let active_ids: HashSet<String> = session_docs.keys().cloned().collect();
                     debounce_tracker.retain_docs(&active_ids);
