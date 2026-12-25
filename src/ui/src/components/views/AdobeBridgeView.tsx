@@ -1148,7 +1148,11 @@ export default function AdobeBridgeView({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--color-border)] pb-3 gap-3">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-bold text-[var(--color-text-header)] truncate">
+                        <h3
+                          dir="ltr"
+                          style={{ unicodeBidi: "isolate" }}
+                          className="text-sm font-bold text-[var(--color-text-header)] truncate"
+                        >
                           {inspectResult.fileName}
                         </h3>
                         {inspectResult.scanMs != null && (

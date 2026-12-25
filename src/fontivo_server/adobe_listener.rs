@@ -254,38 +254,32 @@ impl AdobeListener {
 
     /// Matches a library font accurately using `routes::adobe::matches_design_font` for PostScript
     /// names (preventing naive substring collisions like `"Inter"` or `"MyriadPro-Regular"` hitting
-    /// unrelated fonts) while preserving exact family lookup for `{"family":"Cairo"}` compatibility.
+    /// unrelated fonts) while preserving exact family lookup ONLY when `target_ps` is absent/empty
+    /// (e.g. `{"family":"Cairo"}`), so `{"postScriptName":"Poppins-BlackItalic","family":"Poppins"}`
+    /// never falls back to `Poppins-Regular`.
     fn find_matching_library_font(
         fonts: &[crate::server::state::FontRecord],
         target_ps: Option<&str>,
         target_fam: Option<&str>,
     ) -> Option<crate::server::state::FontRecord> {
-        if let Some(ps) = target_ps {
-            let trimmed = ps.trim();
-            if !trimmed.is_empty() {
-                if let Some(matched) = fonts
-                    .iter()
-                    .find(|f| super::routes::adobe::matches_design_font(trimmed, f))
-                {
-                    return Some(matched.clone());
-                }
-            }
+        if let Some(ps) = target_ps.map(str::trim).filter(|s| !s.is_empty()) {
+            return fonts
+                .iter()
+                .find(|f| super::routes::adobe::matches_design_font(ps, f))
+                .cloned();
         }
-        if let Some(fam) = target_fam {
-            let trimmed = fam.trim();
-            if !trimmed.is_empty() {
-                let fam_low = trimmed.to_ascii_lowercase();
-                if let Some(matched) = fonts.iter().find(|f| {
+        if let Some(fam) = target_fam.map(str::trim).filter(|s| !s.is_empty()) {
+            return fonts
+                .iter()
+                .find(|f| {
                     f.family
                         .as_deref()
-                        .is_some_and(|ff| ff.eq_ignore_ascii_case(trimmed))
+                        .is_some_and(|ff| ff.eq_ignore_ascii_case(fam))
                         || f.display_name
                             .as_deref()
-                            .is_some_and(|dd| dd.to_ascii_lowercase() == fam_low)
-                }) {
-                    return Some(matched.clone());
-                }
-            }
+                            .is_some_and(|dd| dd.eq_ignore_ascii_case(fam))
+                })
+                .cloned();
         }
         None
     }
@@ -831,7 +825,7 @@ impl AdobeListener {
 
         while p + 2 <= id_list.len() {
             let sz = u16::from_le_bytes([id_list[p], id_list[p + 1]]) as usize;
-            if sz == 0 {
+            if sz < 2 {
                 break;
             }
             let item_end = p.checked_add(sz)?;
@@ -1930,5 +1924,82 @@ impl AdobeListener {
                 st.pending_adobe_docs.push(updated);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AdobeListener;
+    use crate::server::state::FontRecord;
+
+    fn make_font(
+        id: usize,
+        name: &str,
+        family: &str,
+        style: &str,
+        ps: &str,
+        weight: u16,
+    ) -> FontRecord {
+        FontRecord {
+            id,
+            name: name.to_string(),
+            path: format!("/fonts/{}", name),
+            category: "02 - English Fonts".to_string(),
+            sub_category: None,
+            family: Some(family.to_string()),
+            format: "TTF".to_string(),
+            size: 1024,
+            is_arabic: false,
+            is_latin: true,
+            is_bilingual: false,
+            is_variable: false,
+            weight,
+            source: "local".to_string(),
+            is_active: false,
+            is_favorite: false,
+            display_name: Some(format!("{} {}", family, style)),
+            style: Some(style.to_string()),
+            post_script_name: Some(ps.to_string()),
+            glyph_count: Some(250),
+            has_tashkeel: false,
+            has_extended_arabic: false,
+            has_arabic_numerals: false,
+            has_western_numerals: true,
+            is_local: true,
+        }
+    }
+
+    #[test]
+    fn test_find_matching_library_font_enforces_strict_ps_parity_without_family_fallback() {
+        let fonts = vec![
+            make_font(1, "Poppins-Regular.ttf", "Poppins", "Regular", "Poppins-Regular", 400),
+            make_font(2, "Cairo-Bold.ttf", "Cairo", "Bold", "Cairo-Bold", 700),
+        ];
+
+        // When postScriptName is supplied alongside family, a missing weight/italic must NOT
+        // silently fall back to Poppins-Regular via family lookup.
+        assert!(
+            AdobeListener::find_matching_library_font(
+                &fonts,
+                Some("Poppins-BlackItalic"),
+                Some("Poppins"),
+            )
+            .is_none()
+        );
+
+        // Exact PostScript match succeeds
+        let matched_ps = AdobeListener::find_matching_library_font(
+            &fonts,
+            Some("Cairo-Bold"),
+            Some("Cairo"),
+        )
+        .expect("Cairo-Bold must match");
+        assert_eq!(matched_ps.id, 2);
+
+        // Family-only query (no postScriptName) still resolves exact family match
+        let matched_fam =
+            AdobeListener::find_matching_library_font(&fonts, None, Some("Cairo"))
+                .expect("Family-only Cairo query must match");
+        assert_eq!(matched_fam.id, 2);
     }
 }

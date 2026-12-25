@@ -371,6 +371,8 @@ describe("AdobeBridgeView Component Tests", () => {
       }),
     );
     expect(systemOnlyHtmlAr).toContain("Gabriola");
+    expect(systemOnlyHtmlAr).toContain('dir="ltr"');
+    expect(systemOnlyHtmlAr).toContain("unicode-bidi:isolate");
     expect(systemOnlyHtmlAr).toContain("مثبت بالنظام ✓");
     expect(systemOnlyHtmlAr).not.toContain("مفعل بالرام ✓");
 

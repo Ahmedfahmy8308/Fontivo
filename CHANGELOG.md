@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.5] - 2026-12-25
+
+### Fixed & Improved (Includes PR #3 by `@MohamedElashwah`)
+- **Arabic/Unicode Windows 11 `.lnk` Path Resolution (`adobe_listener.rs`, `tests/scanner/adobe_scanner.rs`)**:
+  - Added cross-platform `LinkTargetIDList` `0xBEEF0004` (v3/v7/v8/v9) UTF-16LE path decoding (`parse_lnk_idlist_unicode_path`), Win32 `MultiByteToWideChar(CP_ACP)` ANSI decoding (`decode_lnk_ansi_bytes`), and `StringData` (`WORKING_DIR` / `RELATIVE_PATH`) fallbacks so Windows 11 `0x1C` shortcuts with Arabic paths resolve reliably with zero PowerShell / zero child processes.
+- **Photoshop 2026 Multi-Tab Retention (`adobe_listener.rs`)**:
+  - Stopped evicting inactive open Photoshop tabs during tab switching while Photoshop remains running, so all opened documents stay tracked in Adobe Bridge until the host Adobe app exits.
+- **Scoped `/FontSet [ ... ]` Parsing for Illustrator `.ai` / PDF Files (`adobe_scanner.rs`)**:
+  - Restricted `/Name (...)` extraction strictly to balanced `/FontSet [ ... ]` blocks so Illustrator/PDF OCG layer names (e.g. `Background`, `Artwork Layers`) are never falsely reported as missing fonts.
+- **Strict PostScript Weight/Italic/Width Parity on Port `27715` Bridge (`adobe_listener.rs`)**:
+  - Replaced legacy substring matching in `POST /activate` and JSON-RPC `queryMissingFonts` / `activateFont` with `find_matching_library_font()` reusing `routes::adobe::matches_design_font()`, enforcing strict parity without falling back to `family` when `postScriptName` is supplied.
+- **RTL Bidi Isolation for Mixed Arabic + `.psd`/`.ai` Filenames (`AdobeBridgeView.tsx`)**:
+  - Added `dir="ltr"` and `unicodeBidi: "isolate"` to both live open Adobe document headers and manual inspector filenames so mixed Arabic filenames never render scrambled in Arabic RTL mode.
+
+---
+
 ## [1.2.4] - 2026-12-24
 
 ### Fixed
